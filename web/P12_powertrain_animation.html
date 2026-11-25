@@ -531,11 +531,6 @@ async function drawSvg(ctx,W2,H2){
 }
 let mBlob=null,mName='';
 async function saveFile(blob,name){
-  if(window.claude&&window.claude.use){
-    let d=null;try{d=await window.claude.use('downloads');}catch(_){}
-    if(d){try{await d.save({filename:name,data:blob});return 'Saved '+name+'.';}
-      catch(e){return e&&e.code==='declined'?'Download cancelled. Use Download to try again.':'This view cannot save files. Right-click the preview and choose “Save as…”.';}}
-  }
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
   return 'Downloading '+name+'. If nothing happens, right-click the preview and choose “Save as…”.';
 }
