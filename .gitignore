@@ -1,3 +1,5 @@
 .DS_Store
 # third-party file without a license, kept locally only
 profiles/FTP75-2.mat
+__pycache__/
+*.pyc

@@ -95,6 +95,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--ui);dis
     <label class="btn" for="file" title="CSV with two columns: time [s], power [W]">Load profile CSV<input id="file" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
     <button id="png" type="button">Save frame PNG</button>
     <button id="rec" type="button">Record video</button>
+    <button id="fs" type="button" title="Full screen (F). Esc to exit">Full screen</button>
   </div>
 </div>
 
@@ -114,7 +115,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--ui);dis
 const P = {
   fc:   {N:48, A:53, ilim:74, V:52.08, I:20.84, Pmax:1086, R:2.5},          // FC_init.m (validated 2026-10-26)
   batt: {Ns:13, Np:2, E0:13*3.63, R:13*0.025/2, Q:2*2.0, SOC0:70},           // Battery_init.m (hand-calc)
-  dc:   {eta:0.95, Vin:52, Vbus:72},                                           // DCDC_init.m (hand-calc)
+  dc:   {eta:0.95, Vin:52, Vbus:36},                                           // DC/DC table (hand-calc, bus 36 V to confirm)
   mot:  {Ppeak:1000, Pregen:300, eta:0.95},                                    // Motor_init.m (hand-calc)
   // Energy-management rule used ONLY for this illustration (not from the team's files):
   ems:  {tau:20, Pmin:40, rate:40, kSoc:80}
@@ -264,17 +265,17 @@ txt(gP,550,505,'H₂O out',{size:13});
 const drops=[0,1,2].map(()=>el('path',{d:'M0 -5 Q4 1 0 4 Q-4 1 0 -5Z',fill:C.fc},gP));
 // DC/DC
 el('rect',{x:700,y:320,width:180,height:130,rx:4,fill:C.paper,stroke:C.dc,'stroke-width':2.2},gP);
-txt(gP,708,337,'BOOST',{size:10.5,weight:700,ls:'.12em',fill:C.dc});
+txt(gP,708,337,'BUCK',{size:10.5,weight:700,ls:'.12em',fill:C.dc});
 const dcs={fill:'none',stroke:C.dc,'stroke-width':1.7,'stroke-linejoin':'round'};
-el('path',Object.assign({d:'M712 352 H722 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 H812 M826 352 H868 M800 352 V376 M800 398 V422 M850 352 V381 M850 389 V422 M712 422 H868 M840 381 H860 M840 389 H860 M800 376 L811 396'},dcs),gP);
-el('polygon',{points:'812,344 812,360 826,352',fill:C.dc},gP);el('line',{x1:826,y1:344,x2:826,y2:360,stroke:C.dc,'stroke-width':2},gP);
+el('path',Object.assign({d:'M712 352 H724 M724 352 L741 341 M744 352 H772 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 a7 7 0 0 1 14 0 H868 M733 336 V345 M760 352 V380 M760 394 V422 M850 352 V381 M850 389 V422 M712 422 H868 M840 381 H860 M840 389 H860'},dcs),gP);
+el('polygon',{points:'752,394 768,394 760,380',fill:C.dc},gP);el('line',{x1:752,y1:380,x2:768,y2:380,stroke:C.dc,'stroke-width':2},gP);
 const pwm=el('path',{d:'',fill:'none',stroke:C.dc,'stroke-width':1.2},gP);
-[[712,352],[712,422],[868,352],[868,422],[800,352],[800,422]].forEach(([x,y])=>el('circle',{cx:x,cy:y,r:2.4,fill:C.dc},gP));
-txt(gP,712,442,'in 52 V',{cls:'m',size:11,fill:C.dc});txt(gP,868,442,'out 72 V',{cls:'m',size:11,fill:C.dc,anchor:'end'});
+[[712,352],[712,422],[868,352],[868,422],[760,352],[760,422]].forEach(([x,y])=>el('circle',{cx:x,cy:y,r:2.4,fill:C.dc},gP));
+txt(gP,712,442,'in 52 V',{cls:'m',size:11,fill:C.dc});txt(gP,868,442,'out 36 V',{cls:'m',size:11,fill:C.dc,anchor:'end'});
 // DC bus
 el('line',{x1:960,y1:300,x2:960,y2:500,stroke:C.ink,'stroke-width':6,'stroke-linecap':'square'},gP);
 el('circle',{cx:960,cy:385,r:5,fill:C.ink},gP);
-txt(gP,970,474,'DC bus  72 V',{size:15,weight:700});txt(gP,970,491,'proposed · to confirm',{cls:'m',size:12});
+txt(gP,970,474,'DC bus  36 V',{size:15,weight:700});txt(gP,970,491,'proposed · to confirm',{cls:'m',size:12});
 // inverter
 el('rect',{x:1050,y:355,width:80,height:60,rx:3,fill:C.paper,stroke:C.mot,'stroke-width':2.2},gP);
 txt(gP,1090,376,'DC/AC',{anchor:'middle',size:11,weight:700,fill:C.mot});
@@ -342,14 +343,14 @@ callout(gC,[[284,396],[284,572],[270,572]],['pressure regulator'],'end');
 callout(gC,[[597,290],[625,232]],['PEM fuel cell stack','N = 48 cells · A = 53 cm² · i_lim ≈ 74 A','52 V / 20.8 A / 1.09 kW at R = 2.5 Ω  ✓ validated']);
 callout(gC,[[390,474],[390,604]],['bipolar plates + MEA','×48 cells, glow = load']);
 callout(gC,[[600,492],[600,560],[615,560]],['end plate + tie rods']);
-callout(gC,[[706,450],[706,474]],['DC/DC boost · averaged model','η = 0.95 · 52 V → 72 V','I_out = 14.3 A · P_out ≈ 1.03 kW']);
+callout(gC,[[706,450],[706,474]],['DC/DC buck · averaged model','η = 0.95 · 52 V → 36 V','I_out ≈ 28.6 A · P_out ≈ 1.03 kW']);
 callout(gC,[[1384,330],[1430,300]],['motor / generator','P_peak ≈ 1 kW','P_regen ≈ 300 W']);
 callout(gC,[[1300,301],[1300,262],[1250,262]],['stator winding'],'end');
 callout(gC,[[1328,412],[1420,452]],['rotor, PM']);
 callout(gC,[[1300,385],[1395,505]],['shaft → wheel','no vehicle model']);
 const bt=[['battery pack 13S2P · Li-ion',1],['Samsung INR18650-20Q',0],['E0 ≈ 47.2 V · R_pack = 162.5 mΩ',0],['Q = 4.0 Ah · SOC0 = 70 %',0]];
 bt.forEach(([s,b],i)=>txt(gC,800,584+i*17,s,{cls:b?'t':'m',size:b?15:12.5,weight:b?600:400,anchor:'end'}));
-['test: 43.5 V / 23 A / ≈1.0 kW','hand-calc, not yet in Simulink','converter placement T1–T4 open'].forEach((s,i)=>txt(gC,1122,590+i*17,s,{cls:'m',size:12.5}));
+['test: 43.5 V / 23 A / ≈1.0 kW','hand-calc, not yet in Simulink','needs own DC/DC: 43–47 V > 36 V bus'].forEach((s,i)=>txt(gC,1122,590+i*17,s,{cls:'m',size:12.5}));
 el('line',{x1:1110,y1:586,x2:1118,y2:586,class:'ld'},gC);
 
 /* ===== Chart ===== */
@@ -388,9 +389,9 @@ txt($('gFoot'),800,892,'Project 12 — Fuel Cell + Battery Hybrid Powertrain, pa
 
 /* ===== Formula sequence ===== */
 const FX={
-  mot:{cap:'MOTOR DRAW FROM THE BUS',col:C.mot,f:'P_{bus} = P_{mot} / η_{inv}',v:s=>`${kW(s.pd)} kW / 0.95 = ${kW(s.pmel)} kW   →   I = ${(s.pmel/72).toFixed(1)} A at 72 V`},
+  mot:{cap:'MOTOR DRAW FROM THE BUS',col:C.mot,f:'P_{bus} = P_{mot} / η_{inv}',v:s=>`${kW(s.pd)} kW / 0.95 = ${kW(s.pmel)} kW   →   I = ${(s.pmel/P.dc.Vbus).toFixed(1)} A at 36 V`},
   fc:{cap:'FUEL CELL OUTPUT',col:C.fc,f:'P_{FC} = V_{FC} × I_{FC}',v:s=>`now ${kW(s.pfc)} kW   ·   validated: 52.1 V × 20.8 A = 1.09 kW`},
-  dc:{cap:'DC/DC BOOST CONVERTER',col:C.dc,f:'P_{out} = η · P_{FC}',v:s=>`0.95 × ${kW(s.pfc)} kW = ${kW(s.pdc)} kW   →   I_out = ${(s.pdc/72).toFixed(1)} A at 72 V`},
+  dc:{cap:'DC/DC BUCK CONVERTER',col:C.dc,f:'P_{out} = η · P_{FC}',v:s=>`0.95 × ${kW(s.pfc)} kW = ${kW(s.pdc)} kW   →   I_out = ${(s.pdc/P.dc.Vbus).toFixed(1)} A at 36 V`},
   batt:{cap:'BATTERY COVERS THE DIFFERENCE',col:C.batt,f:'P_{batt} = P_{mot} / η_{inv} − η · P_{FC}',v:s=>`${kW(s.pmel)} − ${kW(s.pdc)} = ${sg(s.pb)} kW   (${s.pb>=0?'discharge':'charge'})`},
   bv:{cap:'BATTERY TERMINAL VOLTAGE · RINT MODEL',col:C.batt,f:'V_{batt} = E_{0} − I · R_{pack}',v:s=>`47.2 V − (${s.ib.toFixed(1)} A × 0.1625 Ω) = ${s.vb.toFixed(1)} V`},
   soc:{cap:'STATE OF CHARGE',col:C.batt,f:'SOC = SOC_{0} − ∫ I dt / Q',v:s=>`70 % − ${(70-s.soc).toFixed(2)} % = ${s.soc.toFixed(2)} %   (Q = 4.0 Ah)`},
@@ -435,7 +436,7 @@ function render(t,dt){
   h2ph=(h2ph+dt*(10+70*lf))%43;h2dots.forEach((d,i)=>d.setAttribute('cx',(302+((h2ph+i*10.75)%43)).toFixed(1)));
   dropPh=(dropPh+dt*(8+50*lf))%45;drops.forEach((d,i)=>{const y=(dropPh+i*15)%45;d.setAttribute('transform',`translate(540 ${(518+y).toFixed(1)})`);d.setAttribute('opacity',(lf>.05?1-y/45:0).toFixed(2));});
   // DC/DC PWM glyph
-  pwmPh=(pwmPh+dt*(s.pfc>8?60:0))%16;let d='';for(let x=0;x<=48;x++){const y=((x+pwmPh)%16)<8?406:414;d+=(x?'L':'M')+(812+x)+' '+y;}
+  pwmPh=(pwmPh+dt*(s.pfc>8?60:0))%16;let d='';for(let x=0;x<=48;x++){const y=((x+pwmPh)%16)<8?406:414;d+=(x?'L':'M')+(782+x)+' '+y;}
   pwm.setAttribute('d',d);pwm.setAttribute('opacity',s.pfc>8?.9:.2);
   // motor
   rotA=(rotA+dt*s.w*0.6)%360;rotor.setAttribute('transform',`rotate(${rotA.toFixed(1)} ${MX} ${MY})`);
@@ -503,6 +504,22 @@ let csvPd=null,csvName='';
 $('cycle').onchange=e=>{const k=e.target.value;
   if(k==='csv'){if(csvPd)setProfile(csvPd,csvName,false,'custom');return;}
   const c=CYCLES[k];setProfile(speedToPower(c.mph()),c.name,!!c.phases,k);};
+
+/* ===== Full screen ===== */
+const fsBtn=$('fs'),root=document.documentElement;
+const fsEl=()=>document.fullscreenElement||document.webkitFullscreenElement;
+const fsOK=!!(document.fullscreenEnabled||document.webkitFullscreenEnabled);
+if(!fsOK)fsBtn.hidden=true;
+function toggleFs(){
+  try{
+    if(fsEl())(document.exitFullscreen||document.webkitExitFullscreen).call(document);
+    else{const r=(root.requestFullscreen||root.webkitRequestFullscreen).call(root);if(r&&r.catch)r.catch(()=>{fsBtn.hidden=true;});}
+  }catch(_){fsBtn.hidden=true;}
+}
+function fsLabel(){fsBtn.textContent=fsEl()?'Exit full screen':'Full screen';}
+fsBtn.onclick=toggleFs;
+document.addEventListener('fullscreenchange',fsLabel);document.addEventListener('webkitfullscreenchange',fsLabel);
+addEventListener('keydown',e=>{if((e.key==='f'||e.key==='F')&&!e.metaKey&&!e.ctrlKey&&!/INPUT|SELECT/.test(document.activeElement.tagName)&&fsOK)toggleFs();});
 
 /* ===== Export: PNG frame + video ===== */
 async function drawSvg(ctx,W2,H2){
