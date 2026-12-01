@@ -3,3 +3,8 @@
 profiles/FTP75-2.mat
 __pycache__/
 *.pyc
+# Simulink caches and autosaves
+p12_matlab/slprj/
+*.slxc
+*.asv
+*.autosave

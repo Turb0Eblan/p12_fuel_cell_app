@@ -13,7 +13,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 
 from . import style  # noqa: E402,F401  (sets matplotlib colours)
 from .style import INK, INK2, FC, BATT, DC, MOT, GREEN, RED, MONO  # noqa: E402
-from .params import Params  # noqa: E402
+from .params import Params, FC_PRESETS, POSITIVE  # noqa: E402
 from .cycles import CYCLES, load_csv  # noqa: E402
 from . import model  # noqa: E402
 from .ui_anim import AnimPage  # noqa: E402
@@ -61,9 +61,9 @@ class App:
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
         ttk.Label(top, text="Driving cycle:").pack(side="left")
         self.cycle_var = tk.StringVar(value=self.cycle)
-        cb = ttk.Combobox(top, textvariable=self.cycle_var, values=list(CYCLES), width=9, state="readonly")
-        cb.pack(side="left", padx=4)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.change_cycle())
+        # native pop-up menu (ttk.Combobox drop-downs hang Tk 9 on macOS)
+        ttk.OptionMenu(top, self.cycle_var, self.cycle, *CYCLES, command=lambda _v: self.change_cycle()).pack(
+            side="left", padx=4)
         ttk.Button(top, text="Load power CSV…", command=self.load_csv).pack(side="left", padx=4)
         self.cycle_note = ttk.Label(top, text="", foreground=INK2)
         self.cycle_note.pack(side="left", padx=8)
@@ -88,6 +88,8 @@ class App:
         }
         self.page = None
         root.bind("<space>", self._space)
+        root.bind("<bracketleft>", lambda e: self._speed(e, -1))
+        root.bind("<bracketright>", lambda e: self._speed(e, 1))
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.calculate()
         self.show("Animation")
@@ -106,6 +108,10 @@ class App:
     def _space(self, e):
         if self.page == "Animation" and not isinstance(e.widget, (tk.Entry, ttk.Entry)):
             self.pages["Animation"].toggle()
+
+    def _speed(self, e, k):
+        if self.page == "Animation" and not isinstance(e.widget, (tk.Entry, ttk.Entry)):
+            self.pages["Animation"].speed_step(k)
 
     def update_note(self):
         if self.csv_power is not None and self.cycle_var.get() == "CSV":
@@ -149,7 +155,7 @@ class App:
         self.runs.append(r)
         self.current = r
         self.dirty = False
-        fails = [st for st in r.steps if st.get("status") in ("FAIL", "> limit")]
+        fails = [st for st in r.steps if st.get("status") in ("FAIL", "> limit", "check")]
         self.status.configure(text=f"Run {r.run_id}: {r.name}, {r.T} s" + (f" - {len(fails)} check(s) failed"
                                                                              if fails else " - all checks ok"),
                               foreground=RED if fails else GREEN)
@@ -163,7 +169,7 @@ class App:
         try:
             with open(STATE_FILE) as f:
                 st = json.load(f)
-            self.params.load_values(st.get("params", {}))
+            self.params.load_state(st.get("params", {}))
             if st.get("cycle") in CYCLES:
                 self.cycle = st["cycle"]
         except (OSError, ValueError):
@@ -172,7 +178,7 @@ class App:
     def on_close(self):
         try:
             with open(STATE_FILE, "w") as f:
-                json.dump({"params": self.params.values(), "cycle": self.cycle}, f, indent=1)
+                json.dump({"params": self.params.state(), "cycle": self.cycle}, f, indent=1)
         except OSError:
             pass
         self.root.destroy()
@@ -223,10 +229,11 @@ class ResultsPage:
                 continue
             parent = self.tv.get_children()[-1]
             check = st.get("status", "")
-            val = fmt(st["value"]) if st["value"] is not None else st.get("note", "") if not check else ""
-            tag = "ok" if check in ("ok", "validated") else "fail" if check in ("FAIL", "> limit", "needs own DC/DC") else ""
+            val = fmt(st["value"]) if st["value"] is not None else ""
+            tag = "ok" if check in ("ok", "validated") else "fail" if check in ("FAIL", "> limit", "needs own DC/DC",
+                                                                                 "check") else ""
             self.tv.insert(parent, "end", text=st["title"], values=(val, st["unit"], check), tags=(tag,))
-        axs = self.fig.subplots(3, 1, sharex=True)
+        axs = self.fig.subplots(4, 1, sharex=True)
         t = r.t
         a = axs[0]
         a.plot(t, r.pd, color=INK, lw=1.1, label="P_motor demand")
@@ -235,42 +242,59 @@ class ResultsPage:
         a.axhline(0, color=INK2, lw=0.6)
         a.set_ylabel("Power [W]")
         a.legend(loc="upper right", ncol=3, frameon=False, fontsize=8)
-        a.set_title(f"{r.name} - run {r.run_id}", loc="left", fontsize=10, color=INK)
+        a.set_title(f"{r.name} - run {r.run_id} - {r.fc_preset}", loc="left", fontsize=10, color=INK)
         a = axs[1]
         a.plot(t, r.soc, color=BATT, lw=1.3)
         a.axhline(r.params["SOC_ref"], color=INK2, lw=0.6, ls="--")
         a.set_ylabel("SOC [%]")
         a = axs[2]
-        a.plot(t, r.ifc, color=FC, lw=1, label="I_FC (approx.)")
+        a.plot(t, r.ifc, color=FC, lw=1, label="I_FC")
         a.plot(t, r.ib, color=BATT, lw=0.9, label="I_batt")
         a.plot(t, r.pdc / r.params["V_bus"], color=DC, lw=0.9, label="I_DC/DC out")
         a.plot(t, r.pbus / r.params["V_bus"], color=MOT, lw=0.8, label="I_bus motor")
         a.set_ylabel("Current [A]")
-        a.set_xlabel("Time [s]")
         a.legend(loc="upper right", ncol=4, frameon=False, fontsize=8)
+        a = axs[3]
+        a.plot(t, r.h2_used + r.h2, color=FC, lw=1.3, label="H2 used [g]")
+        a.set_ylabel("H2 used [g]")
+        a.set_xlabel("Time [s]")
+        b = a.twinx()
+        b.plot(t, r.h2_nlpm, color=INK2, lw=0.7, label="H2 flow [NL/min]")
+        b.set_ylabel("NL/min")
+        b.grid(False)
+        b.spines["right"].set_visible(True)
+        a.legend(loc="upper left", frameon=False, fontsize=8)
+        b.legend(loc="upper right", frameon=False, fontsize=8)
         self.fig.tight_layout()
         self.canvas.draw_idle()
 
 
 # ================================================================ Parameters
 class ParamPage:
+    INFO_LABELS = {"maker": "Manufacturer", "model": "Model"}
+
     def __init__(self, parent, app):
         self.app = app
         self.frame = ttk.Frame(parent, padding=4)
         bar = ttk.Frame(self.frame)
-        bar.pack(side="top", fill="x", pady=(0, 4))
-        ttk.Label(bar, text="Double-click a value to change it, then press Calculate. "
-                            "Changed values are blue.", foreground=INK2).pack(side="left")
+        bar.pack(side="top", fill="x", pady=(0, 2))
+        ttk.Label(bar, text="Fuel cell stack:").pack(side="left")
+        self.preset_var = tk.StringVar(value=app.params.fc_preset)
+        ttk.OptionMenu(bar, self.preset_var, app.params.fc_preset, *FC_PRESETS,
+                       command=self.choose_preset).pack(side="left", padx=4)
         ttk.Button(bar, text="Reset all", command=self.reset).pack(side="right")
         ttk.Button(bar, text="Save…", command=self.save).pack(side="right", padx=4)
         ttk.Button(bar, text="Load…", command=self.load).pack(side="right")
+        self.note = ttk.Label(self.frame, text="", foreground=INK2, wraplength=1100, justify="left")
+        self.note.pack(side="top", fill="x", pady=(0, 4))
         self.tv = ttk.Treeview(self.frame, columns=("value", "unit", "default", "source"), show="tree headings")
-        for c, t, w in (("#0", "Parameter", 340), ("value", "Value", 90), ("unit", "Unit", 70),
-                        ("default", "Default", 90), ("source", "Source", 360)):
+        for c, t, w in (("#0", "Parameter", 340), ("value", "Value", 220), ("unit", "Unit", 60),
+                        ("default", "Default", 90), ("source", "Source", 380)):
             self.tv.heading(c, text=t, anchor="w")
             self.tv.column(c, width=w, anchor="e" if c in ("value", "default") else "w")
         self.tv.tag_configure("h", font=("Helvetica", 12, "bold"))
         self.tv.tag_configure("edited", foreground=FC)
+        self.tv.tag_configure("info", foreground=INK2)
         sb = ttk.Scrollbar(self.frame, command=self.tv.yview)
         self.tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -281,42 +305,72 @@ class ParamPage:
     def refresh(self):
         self.tv.delete(*self.tv.get_children())
         pr = self.app.params
+        self.preset_var.set(pr.fc_preset)
+        self.note.configure(text=f"{pr.fc_preset}: {pr.preset['note']}   Double-click a value (or a manufacturer / "
+                                 "model) to change it, then press Calculate. Changed values are blue; for the fuel "
+                                 "cell the default is the chosen stack.")
         for key, title, ps in pr.sections:
             sec = self.tv.insert("", "end", text=title, tags=("h",), open=True)
+            if key in pr.info:
+                for f in ("maker", "model"):
+                    self.tv.insert(sec, "end", iid=f"info:{key}:{f}", text=self.INFO_LABELS[f],
+                                   values=(pr.info[key].get(f, ""), "", "", "text"), tags=("info",))
             for p in ps:
                 d = pr.default(p["key"])
                 self.tv.insert(sec, "end", iid=p["key"], text=p["label"],
                                values=(f"{p['value']:g}", p["unit"], f"{d:g}", p["source"]),
                                tags=("edited",) if p["value"] != d else ())
 
+    def choose_preset(self, name):
+        pr = self.app.params
+        if name == pr.fc_preset and not pr.fc_edited():
+            return
+        if pr.fc_edited() and not messagebox.askyesno(
+                "Change fuel cell stack", f"Replace the edited fuel cell values with {name}?"):
+            self.preset_var.set(pr.fc_preset)
+            return
+        pr.set_fc_preset(name)
+        self.refresh()
+        self.app.mark_dirty()
+
     def edit(self, ev):
         iid = self.tv.identify_row(ev.y)
-        if not iid or iid not in self.app.params.by_key:
+        pr = self.app.params
+        is_info = iid.startswith("info:")
+        if not iid or not (is_info or iid in pr.by_key):
             return
         x, y, w, h = self.tv.bbox(iid, "value")
         if self.entry:
             self.entry.destroy()
-        e = ttk.Entry(self.tv, justify="right")
-        e.insert(0, f"{self.app.params[iid]:g}")
+        e = ttk.Entry(self.tv, justify="left" if is_info else "right")
+        if is_info:
+            _i, comp, field = iid.split(":")
+            e.insert(0, pr.info[comp].get(field, ""))
+        else:
+            e.insert(0, f"{pr[iid]:g}")
         e.select_range(0, "end")
         e.place(x=x, y=y, width=w, height=h)
         e.focus_set()
         self.entry = e
 
         def done(_e=None):
-            txt = e.get().strip().replace(",", ".")
-            try:
-                v = float(txt)
-            except ValueError:
-                messagebox.showerror("Not a number", f"“{txt}” is not a number.")
-                e.focus_set()
-                return
-            ok = self._valid(iid, v)
-            if ok is not True:
-                messagebox.showerror("Value not accepted", ok)
-                e.focus_set()
-                return
-            self.app.params.set(iid, v)
+            txt = e.get().strip()
+            if is_info:
+                pr.info[comp][field] = txt
+            else:
+                txt = txt.replace(",", ".")
+                try:
+                    v = float(txt)
+                except ValueError:
+                    messagebox.showerror("Not a number", f"“{txt}” is not a number.")
+                    e.focus_set()
+                    return
+                ok = self._valid(iid, v)
+                if ok is not True:
+                    messagebox.showerror("Value not accepted", ok)
+                    e.focus_set()
+                    return
+                pr.set(iid, v)
             e.destroy()
             self.entry = None
             self.refresh()
@@ -333,16 +387,18 @@ class ParamPage:
         e.bind("<Escape>", cancel)
         e.bind("<FocusOut>", cancel)
 
-    @staticmethod
-    def _valid(key, v):
-        positive = {"N_cell", "A_cell", "i_lim", "V_fc", "I_fc", "R_fc_test", "V_cell", "Q_cell", "R_cell",
-                    "I_cell_max", "Ns", "Np", "V_bus", "P_peak", "tau", "mass", "R_batt_test", "eta_dc", "eta_inv"}
-        if key in positive and v <= 0:
+    def _valid(self, key, v):
+        pr = self.app.params
+        if key in POSITIVE and v <= 0:
             return "This value must be greater than 0."
-        if key in ("eta_dc", "eta_inv") and v > 1:
-            return "Efficiency must be between 0 and 1."
+        if key in ("eta_dc", "eta_inv", "U_f") and v > 1:
+            return "This value must be between 0 and 1."
         if key in ("SOC0", "SOC_min", "SOC_max", "SOC_ref") and not 0 <= v <= 100:
             return "SOC must be between 0 and 100 %."
+        if key == "I_fc" and v >= pr["i_lim"]:
+            return f"The rated current must be below i_lim = {pr['i_lim']:g} A."
+        if key == "i_lim" and v <= pr["I_fc"]:
+            return f"i_lim must be above the rated current {pr['I_fc']:g} A."
         if v < 0:
             return "Negative values are not allowed here."
         return True
@@ -365,7 +421,7 @@ class ParamPage:
             return
         try:
             with open(path) as f:
-                self.app.params.load_values(json.load(f))
+                self.app.params.load_state(json.load(f))
         except (OSError, ValueError) as e:
             messagebox.showerror("Parameters not loaded", str(e))
             return
@@ -375,7 +431,7 @@ class ParamPage:
 
 # ================================================================ Compare
 class ComparePage:
-    KEYS = ["Duration s", "FC peak W", "FC energy Wh", "H2 g", "Batt I max A", "Batt I chg A", "SOC min %",
+    KEYS = ["Duration s", "FC peak W", "FC energy Wh", "H2 g", "H2 NL", "H2 tank left %", "Batt I max A", "Batt I chg A", "SOC min %",
             "SOC end %", "Bus I max A", "Unmet Wh", "Not absorbed Wh"]
 
     def __init__(self, parent, app):
@@ -388,12 +444,13 @@ class ComparePage:
         ttk.Button(bar, text="Export CSV…", command=self.export).pack(side="right")
         ttk.Button(bar, text="Clear", command=self.clear).pack(side="right", padx=4)
         ttk.Button(bar, text="Remove", command=self.remove).pack(side="right")
-        cols = ["run", "profile", "edited"] + self.KEYS
+        cols = ["run", "profile", "stack", "edited"] + self.KEYS
         self.tv = ttk.Treeview(self.frame, columns=cols, show="headings")
         for c in cols:
-            self.tv.heading(c, text={"run": "Run", "profile": "Profile", "edited": "Changed values"}.get(c, c))
-            self.tv.column(c, width={"run": 40, "profile": 110, "edited": 260}.get(c, 92),
-                           anchor="w" if c in ("profile", "edited") else "e", stretch=c == "edited")
+            self.tv.heading(c, text={"run": "Run", "profile": "Profile", "stack": "Fuel cell",
+                                     "edited": "Changed values"}.get(c, c))
+            self.tv.column(c, width={"run": 40, "profile": 110, "stack": 150, "edited": 260}.get(c, 92),
+                           anchor="w" if c in ("profile", "stack", "edited") else "e", stretch=c == "edited")
         self.tv.tag_configure("fail", foreground=RED)
         self.tv.tag_configure("cur", background="#e8eef8")
         sx = ttk.Scrollbar(self.frame, orient="horizontal", command=self.tv.xview)
@@ -404,7 +461,7 @@ class ComparePage:
 
     def _row(self, r):
         ed = ", ".join(f"{lab.split(' (')[0]} {d:g}→{v:g}" for _k, lab, d, v in r.changed) or "defaults"
-        return [r.run_id, r.name, ed] + [fmt(r.summary.get(k)) for k in self.KEYS]
+        return [r.run_id, r.name, r.fc_preset, ed] + [fmt(r.summary.get(k)) for k in self.KEYS]
 
     def refresh(self):
         self.tv.delete(*self.tv.get_children())
@@ -447,9 +504,9 @@ class ComparePage:
             return
         with open(path, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["Run", "Profile", "Changed values"] + self.KEYS)
+            w.writerow(["Run", "Profile", "Fuel cell", "Changed values"] + self.KEYS)
             for r in self.app.runs:
-                w.writerow([r.run_id, r.name, "; ".join(f"{k}={v:g}" for k, _l, _d, v in r.changed)]
+                w.writerow([r.run_id, r.name, r.fc_preset, "; ".join(f"{k}={v:g}" for k, _l, _d, v in r.changed)]
                            + [r.summary.get(k, "") for k in self.KEYS])
 
 
@@ -479,7 +536,7 @@ class ReportPage:
         self.t = t
 
     def lines(self, r):
-        out = [f"P12 hybrid powertrain - run {r.run_id}: {r.name}"]
+        out = [f"P12 hybrid powertrain - run {r.run_id}: {r.name} - fuel cell: {r.fc_preset}"]
         if r.changed:
             out.append("Changed values: " + ", ".join(f"{lab} {d:g} -> {v:g}" for _k, lab, d, v in r.changed))
         for st in r.steps:
@@ -501,7 +558,7 @@ class ReportPage:
             t.insert("end", "Nothing calculated yet. Press Calculate.\n", "note")
             t.configure(state="disabled")
             return
-        self.head.configure(text=f"Run {r.run_id}: {r.name}")
+        self.head.configure(text=f"Run {r.run_id}: {r.name} - fuel cell: {r.fc_preset}")
         if r.changed:
             t.insert("end", "Changed values: " + ", ".join(f"{lab} {d:g} → {v:g}" for _k, lab, d, v in r.changed)
                      + "\n", "note")
@@ -518,7 +575,8 @@ class ReportPage:
                 t.insert("end", fmt(st["value"]) + (" " + st["unit"] if st["unit"] else ""), "v")
             s = st.get("status", "")
             if s:
-                tag = "ok" if s in ("ok", "validated") else "fail" if s in ("FAIL", "> limit", "needs own DC/DC") else "note"
+                tag = "ok" if s in ("ok", "validated") else "fail" if s in ("FAIL", "> limit", "needs own DC/DC",
+                                                                             "check") else "note"
                 t.insert("end", f"   [{s}]", tag)
             t.insert("end", "\n")
             if st["note"]:
@@ -543,8 +601,9 @@ class ReportPage:
         if not path:
             return
         cols = [("t_s", r.t), ("P_motor_W", r.pd), ("P_bus_W", r.pbus), ("P_FC_W", r.pfc), ("P_DCDC_out_W", r.pdc),
-                ("P_batt_W", r.pb), ("I_FC_A", r.ifc), ("I_batt_A", r.ib), ("V_batt_V", r.vb), ("SOC_pct", r.soc),
-                ("H2_g_per_s", r.h2)]
+                ("P_batt_W", r.pb), ("V_FC_V", r.vfc), ("I_FC_A", r.ifc), ("I_batt_A", r.ib), ("V_batt_V", r.vb),
+                ("SOC_pct", r.soc), ("H2_g_per_s", r.h2), ("H2_NL_per_min", r.h2_nlpm), ("H2_used_g", r.h2_used + r.h2),
+                ("eta_FC_LHV", r.eta_fc)]
         if r.v is not None:
             cols.insert(1, ("v_kmh", r.v * 3.6))
         with open(path, "w", newline="") as f:

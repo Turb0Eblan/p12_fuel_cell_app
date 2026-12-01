@@ -9,9 +9,12 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
+from .tiles import TiledCanvas
 from .style import PAPER, INK, INK2, RULE, FC, BATT, DC, MOT, GREY, SANS, MONO, SERIF, mix
 
 SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120]
+FRAME_MS = 33          # target frame time (about 30 fps)
+CHUNK = 40             # chart samples per line segment item
 ANCHOR = {"start": "sw", "middle": "s", "end": "se"}
 MX, MY = 1300, 385
 CX0, CX1, CY0, CY1 = 80, 1560, 692, 850
@@ -44,20 +47,20 @@ class AnimPage:
         self.play_btn.pack(side="left")
         ttk.Button(bar, text="Restart", command=self.restart).pack(side="left", padx=4)
         ttk.Label(bar, text="Speed:").pack(side="left", padx=(8, 2))
-        self.speed_var = tk.StringVar(value="30×")
-        cb = ttk.Combobox(bar, textvariable=self.speed_var, values=[f"{k}×" for k in SPEEDS], width=6,
-                          state="readonly")
-        cb.pack(side="left")
-        cb.bind("<<ComboboxSelected>>", lambda e: self._speed_note())
+        # plain toggle buttons: a ttk.Combobox drop-down hangs Tk 9 on macOS while the canvas animates
+        self.speed_var = tk.IntVar(value=30)
+        for k in SPEEDS:
+            ttk.Radiobutton(bar, text=f"{k}×", value=k, variable=self.speed_var, style="Toolbutton",
+                            command=self._speed_note, takefocus=False).pack(side="left")
         self.speed_note = ttk.Label(bar, text="", foreground=INK2)
         self.speed_note.pack(side="left", padx=6)
         self.t_var = tk.DoubleVar(value=0)
-        self.scale = ttk.Scale(bar, from_=0, to=100, variable=self.t_var, command=self._scrub)
+        self.scale = ttk.Scale(bar, from_=0, to=100, variable=self.t_var, command=self._scrub, takefocus=False)
         self.scale.pack(side="left", fill="x", expand=True, padx=8)
         self.t_lab = ttk.Label(bar, text="", width=14, font=(MONO, 11))
         self.t_lab.pack(side="left")
 
-        self.cv = tk.Canvas(self.frame, background=PAPER, highlightthickness=0)
+        self.cv = TiledCanvas(self.frame, 4, 4, background=PAPER)
         self.cv.pack(fill="both", expand=True)
         self.cv.bind("<Configure>", lambda e: self._later_rebuild())
         self.t = 0.0
@@ -68,11 +71,33 @@ class AnimPage:
         self._last = None
         self.res = None
         self.fonts = {}
+        self._cache = {}
+        self._t_shown = None
 
     # ------------------------------------------------------------ control
     @property
     def speed(self):
-        return float(self.speed_var.get().rstrip("×"))
+        return float(self.speed_var.get())
+
+    def speed_step(self, k):
+        """Next / previous speed ([ and ] keys)."""
+        i = SPEEDS.index(self.speed_var.get()) if self.speed_var.get() in SPEEDS else 5
+        self.speed_var.set(SPEEDS[min(max(i + k, 0), len(SPEEDS) - 1)])
+        self._speed_note()
+
+    # cached item updates: Tk redraws an item even when the new value is the same
+    def _cfg(self, item, **kw):
+        key = (item, tuple(sorted(kw.items())))
+        if self._cache.get(item) != key:
+            self._cache[item] = key
+            self.cv.itemconfigure(item, **kw)
+
+    def _xy(self, item, coords):
+        c = tuple(round(v, 1) for v in coords)
+        k = ("xy", item)
+        if self._cache.get(k) != c:
+            self._cache[k] = c
+            self.cv.coords(item, *c)
 
     def _speed_note(self):
         if self.res:
@@ -95,7 +120,7 @@ class AnimPage:
         self.rebuild()
         if self._job is None:
             self._last = None
-            self._job = self.cv.after(30, self._tick)
+            self._job = self.cv.after(FRAME_MS, self._tick)
 
     def hide(self):
         self.active = False
@@ -210,7 +235,10 @@ class AnimPage:
     def rebuild(self):
         self._rb = None
         cv = self.cv
+        cv._layout()
         cv.delete("all")
+        self._cache = {}
+        self._t_shown = None
         w, h = max(cv.winfo_width(), 50), max(cv.winfo_height(), 50)
         self.s = min(w / 1600, h / 900)
         self.ox, self.oy = (w - 1600 * self.s) / 2, (h - 900 * self.s) / 2
@@ -231,9 +259,9 @@ class AnimPage:
         self._wires_flow()
         self._callouts()
         self._chart()
-        self.text(800, 892, "Project 12 — Fuel Cell + Battery Hybrid Powertrain, parameters from FC_init.m / "
-                  "Battery_init.m / DCDC_init.m / Motor_init.m (Artur), hand-calc values not yet validated in "
-                  "Simulink except FC" + (f"  ·  {len(r.changed)} value(s) edited" if r.changed else ""),
+        self.text(800, 892, f"Project 12 — Fuel Cell + Battery Hybrid Powertrain · stack: {r.fc_preset} · battery, "
+                  "DC/DC, motor from Battery_init.m / DCDC_init.m / Motor_init.m (hand-calc, not yet in Simulink)"
+                  + (f"  ·  {len(r.changed)} value(s) edited" if r.changed else ""),
                   11.5, "middle", fill=INK2)
         self.update(self.t, 0.0)
 
@@ -285,14 +313,15 @@ class AnimPage:
         cx, cy, r = g["cx"], g["cy"], g["r"]
         v = min(max(v, g["vmin"]), g["vmax"])
         a = 150 + 240 * (v - g["vmin"]) / (g["vmax"] - g["vmin"])
+        a = round(a * 2) / 2          # half-degree steps: no redraw for invisible changes
         pts = rot([(cx - 16, cy - 3.2), (cx + r - 14, cy), (cx - 16, cy + 3.2)], a, cx, cy)
-        self.cv.coords(g["needle"], *self.P(pts))
+        self._xy(g["needle"], self.P(pts))
         if a > 150.5:
-            self.cv.itemconfigure(g["prog"], start=-a, extent=a - 150, state="normal")
+            self._cfg(g["prog"], start=-a, extent=a - 150, state="normal")
         else:
-            self.cv.itemconfigure(g["prog"], state="hidden")
-        self.cv.itemconfigure(g["big"], text=big)
-        self.cv.itemconfigure(g["sub"], text=sub)
+            self._cfg(g["prog"], state="hidden")
+        self._cfg(g["big"], text=big)
+        self._cfg(g["sub"], text=sub)
 
     def _gauges(self):
         pmax = self.d["P_fc_max"]
@@ -320,6 +349,14 @@ class AnimPage:
         self.line([(302, 380), (345, 380)], INK, 1.4)
         self.line([(302, 390), (345, 390)], INK, 1.4)
         self.h2dots = [self.oval(310, 385, 2.6, FC, "") for _ in range(4)]
+        # tank level bar and hydrogen readout
+        self.rect(50, 452, 190, 9, PAPER, FC, 1.1)
+        self.tank_bar = self.rect(51, 453, 188, 7, mix(PAPER, FC, .55), "")
+        self.tank_lab = self.text(245, 461, "", 10.5, mono=True, fill=FC)
+        self.h2_lab = [self.text(45, 492, "", 15, bold=True, fill=FC),
+                       self.text(45, 510, "", 12.5, mono=True, fill=INK2),
+                       self.text(45, 527, "", 12.5, mono=True, fill=INK2),
+                       self.text(45, 544, "", 12.5, mono=True, fill=INK2)]
         # fuel cell stack
         self.line([(331, 284), (619, 284)], INK, 2.2)
         self.line([(331, 486), (619, 486)], INK, 2.2)
@@ -386,7 +423,7 @@ class AnimPage:
         for x, y in ((712, 352), (712, 422), (868, 352), (868, 422), (nodes, 352), (nodes, 422)):
             self.oval(x, y, 2.4, DC, "")
         self.pwm = self.line([(0, 0), (1, 1)], DC, 1.2)
-        self.text(712, 442, f"in {p['V_fc']:.0f} V", 11, mono=True, fill=DC)
+        self.text(712, 442, f"in {d['V_fc']:.0f} V", 11, mono=True, fill=DC)
         self.text(868, 442, f"out {p['V_bus']:g} V", 11, "end", mono=True, fill=DC)
         # bus
         self.cv.create_line(self.X(960), self.Y(300), self.X(960), self.Y(500), fill=INK, width=6 * self.s,
@@ -475,46 +512,54 @@ class AnimPage:
         if on:
             w["ph"] = (w["ph"] + dt * (40 + 260 * abs(P) / 1000) * direc) % 20
         ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-        width = max(1, (2 + 6 * abs(P) / 1100) * self.s)
+        width = round(max(1, (2 + 6 * abs(P) / 1100) * self.s) * 2) / 2
         col = w["c"] if on else mix(PAPER, w["c"], .3)
         for i, item in enumerate(w["pool"]):
             s0 = (i - 1) * 20 + w["ph"]
             t0, t1 = max(0, s0), min(L, s0 + 9)
             if t1 - t0 < 0.5:
-                self.cv.itemconfigure(item, state="hidden")
+                self._cfg(item, state="hidden")
                 continue
-            self.cv.coords(item, self.X(a[0] + ux * t0), self.Y(a[1] + uy * t0), self.X(a[0] + ux * t1),
-                           self.Y(a[1] + uy * t1))
-            self.cv.itemconfigure(item, state="normal", width=width, fill=col)
+            self._xy(item, (self.X(a[0] + ux * t0), self.Y(a[1] + uy * t0), self.X(a[0] + ux * t1),
+                            self.Y(a[1] + uy * t1)))
+            self._cfg(item, state="normal", width=width, fill=col)
         ang = math.degrees(math.atan2(uy, ux)) + (180 if direc < 0 else 0)
         mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
-        self.cv.coords(w["ch"], *self.P(rot([(mx - 6, my - 6), (mx + 6, my), (mx - 6, my + 6)], ang, mx, my)))
-        self.cv.itemconfigure(w["ch"], state="normal" if on else "hidden")
+        self._xy(w["ch"], self.P(rot([(mx - 6, my - 6), (mx + 6, my), (mx - 6, my + 6)], ang, mx, my)))
+        self._cfg(w["ch"], state="normal" if on else "hidden")
 
     # ------------------------------------------------------------ callouts
     def _callouts(self):
         p, d = self.p, self.d
-        fc_ok = all(p[k] == self.app.params.default(k) for k in ("V_fc", "I_fc"))
-        self.callout([(100, 325), (100, 282)], ["H₂ tank (cutaway)", f"supply pH₂ = {p['p_h2']:g} bar"])
-        self.callout([(125, 445), (125, 492)], ["H₂, no CO₂", "exhaust: H₂O only"])
+        r = self.res
+        fi = r.info["fc"]
+        fc_ok = r.preset["validated"] and not r.fc_edited
+        self.callout([(100, 325), (100, 282)], ["H₂ tank (cutaway)",
+                                                f"supply pH₂ = {p['p_h2']:g} bar"])
         self.callout([(284, 396), (284, 572), (270, 572)], ["pressure regulator"], "end")
-        self.callout([(597, 290), (625, 232)], [
-            "PEM fuel cell stack",
+        self.callout([(597, 290), (625, 215)], [
+            "PEM fuel cell stack · " + fi["model"],
+            fi["maker"],
             f"N = {p['N_cell']} cells · A = {p['A_cell']:g} cm² · i_lim ≈ {p['i_lim']:g} A",
-            f"{p['V_fc']:.0f} V / {p['I_fc']:.1f} A / {d['P_fc_test'] / 1000:.2f} kW at R = {p['R_fc_test']:g} Ω  "
-            + ("✓ validated" if fc_ok else "(edited)")])
-        self.callout([(378, 474), (378, 604)], ["bipolar plates + MEA", f"×{p['N_cell']}, glow = load"])
+            f"{d['V_fc']:.1f} V / {p['I_fc']:.1f} A / {d['P_fc_test'] / 1000:.2f} kW rated  "
+            + ("✓ Simulink" if fc_ok else "(edited)" if r.fc_edited else "datasheet")])
+        self.callout([(378, 474), (378, 604)], ["bipolar plates + MEA", f"×{p['N_cell']}, glow = load",
+                                                "exhaust: H₂O only, no CO₂"])
         self.callout([(600, 492), (600, 560), (615, 560)], ["end plate + tie rods"])
         self.callout([(706, 450), (706, 474)], [
             f"DC/DC {d['dc_mode']} · averaged model",
-            f"η = {p['eta_dc']:g} · {p['V_fc']:.0f} V → {p['V_bus']:g} V",
+            f"η = {p['eta_dc']:g} · {d['V_fc']:.0f} V → {p['V_bus']:g} V",
             f"I_out ≈ {d['I_dc_out']:.1f} A · P_out ≈ {d['P_dc_out'] / 1000:.2f} kW"])
-        self.callout([(1384, 330), (1430, 300)], ["motor / generator", f"P_peak ≈ {p['P_peak'] / 1000:g} kW",
-                                                  f"P_regen ≈ {p['P_regen']:g} W"])
+        mi = r.info.get("mot", {})
+        mline = [] if mi.get("maker", "not selected") == "not selected" else [f"{mi['maker']} {mi['model']}"]
+        self.callout([(1384, 330), (1430, 300)], ["motor / generator"] + mline +
+                     [f"P_peak ≈ {p['P_peak'] / 1000:g} kW", f"P_regen ≈ {p['P_regen']:g} W"])
         self.callout([(1300, 301), (1300, 262), (1250, 262)], ["stator winding"], "end")
         self.callout([(1328, 412), (1420, 452)], ["rotor, PM"])
         self.callout([(1300, 385), (1395, 505)], ["shaft → wheel", "no vehicle model"])
-        lines = [(f"battery pack {p['Ns']}S{p['Np']}P · Li-ion", True), ("Samsung INR18650-20Q", False),
+        bi = r.info.get("batt", {})
+        lines = [(f"battery pack {p['Ns']}S{p['Np']}P · Li-ion", True),
+                 (f"{bi.get('maker', '')} {bi.get('model', '')}".strip(), False),
                  (f"E0 ≈ {d['E0']:.1f} V · R_pack = {d['R_pack'] * 1000:.1f} mΩ", False),
                  (f"Q = {d['Q_pack']:g} Ah · SOC0 = {p['SOC0']:g} %", False)]
         for i, (s, b) in enumerate(lines):
@@ -567,21 +612,43 @@ class AnimPage:
                 if a:
                     self.line([(cx(a), CY0), (cx(a), CY1)], INK2, .8, dash=(4, 4))
                 self.text(cx((a + b) / 2), 704, s, 11, "middle", mono=True, fill=INK2)
-        stepi = 1 if r.n < 1200 else 2
+        # The chart is cut into short line items. Each frame only the "head" item (< CHUNK points) changes;
+        # finished pieces are switched on once. Tk then redraws a small area instead of 3 x 1900-point lines.
+        stepi = max(1, -(-r.n // 1000))
         idx = list(range(0, r.n, stepi))
         self.idx = idx
+        self.stepi = stepi
+        nch = -(-(len(idx) - 1) // CHUNK)
         self.series = {}
+        base = self.Y(cy(0))
+        self.area_base = base
+        self.area_chunks = []
+        self.chunks = {}
+        fill = mix(PAPER, FC, .12)
         for key, col, wdt in (("pb", BATT, 1.3), ("pfc", FC, 1.6), ("pd", INK, 1.8)):
             arr = getattr(r, key)
             pts = self.P([(cx(i), cy(arr[i])) for i in idx])
-            self.cv.create_line(*pts, fill="#cfd2d8", width=max(1, wdt * self.s))
             self.series[key] = (pts, col, wdt)
-        base = self.Y(cy(0))
-        self.area = self.cv.create_polygon(0, 0, 1, 1, 0, 1, fill=mix(PAPER, FC, .12), outline="")
-        self.past = {}
+            for c in range(nch):
+                seg = pts[2 * c * CHUNK: 2 * ((c + 1) * CHUNK + 1)]
+                if len(seg) >= 4:
+                    self.cv.create_line(*seg, fill="#cfd2d8", width=max(1, wdt * self.s))
+        pts = self.series["pfc"][0]
+        for c in range(nch):
+            seg = pts[2 * c * CHUNK: 2 * ((c + 1) * CHUNK + 1)]
+            if len(seg) >= 4:
+                self.area_chunks.append(self.cv.create_polygon(seg[0], base, *seg, seg[-2], base, fill=fill,
+                                                               outline="", state="hidden"))
+        self.area_head = self.cv.create_polygon(0, 0, 1, 1, 0, 1, fill=fill, outline="")
         for key, (pts, col, wdt) in self.series.items():
-            self.past[key] = self.cv.create_line(pts[0], pts[1], pts[0], pts[1], fill=col, width=max(1, wdt * self.s))
-        self.area_base = base
+            items = []
+            for c in range(nch):
+                seg = pts[2 * c * CHUNK: 2 * ((c + 1) * CHUNK + 1)]
+                if len(seg) >= 4:
+                    items.append(self.cv.create_line(*seg, fill=col, width=max(1, wdt * self.s), state="hidden"))
+            head = self.cv.create_line(pts[0], pts[1], pts[0], pts[1], fill=col, width=max(1, wdt * self.s))
+            self.chunks[key] = (items, head)
+        self.full_shown = 0
         self.runner = self.line([(0, CY0 - 4), (0, CY1 + 4)], INK, 1.3)
         self.dot_fc = self.oval(0, 0, 3.6, FC, PAPER, 1)
         self.dot = self.oval(0, 0, 4.6, INK, PAPER, 1.2)
@@ -595,9 +662,12 @@ class AnimPage:
         return {
             "mot": ("MOTOR DRAW FROM THE BUS", MOT, "P_{bus} = P_{mot} / η_{inv}",
                     f"{kw(s['pd'])} kW / {p['eta_inv']:g} = {kw(s['pmel'])} kW   →   I = {s['pbus'] / vb:.1f} A at {vb:g} V"),
-            "fc": ("FUEL CELL OUTPUT", FC, "P_{FC} = V_{FC} × I_{FC}",
-                   f"now {kw(s['pfc'])} kW   ·   test point {p['V_fc']:.1f} V × {p['I_fc']:.1f} A = "
-                   f"{self.d['P_fc_test'] / 1000:.2f} kW"),
+            "fc": ("FUEL CELL OUTPUT · POLARISATION CURVE", FC, "P_{FC} = V_{FC}(I) × I_{FC}",
+                   f"{s['vfc']:.1f} V × {s['ifc']:.1f} A = {kw(s['pfc'])} kW   ·   rated {self.d['V_fc']:.1f} V × "
+                   f"{p['I_fc']:.1f} A = {self.d['P_fc_test'] / 1000:.2f} kW"),
+            "h2": ("HYDROGEN CONSUMPTION · FARADAY'S LAW", FC, "ṁ_{H2} = N · I_{FC} / (2F · U_{f}) · M_{H2}",
+                   f"{p['N_cell']} × {s['ifc']:.1f} A / (2 × 96485 × {p['U_f']:g}) × 2.016 = "
+                   f"{s['h2'] * 1000:.1f} mg/s   ·   {s['h2_nlpm']:.2f} NL/min"),
             "dc": (f"DC/DC {self.d['dc_mode'].upper()} CONVERTER", DC, "P_{out} = η · P_{FC}",
                    f"{p['eta_dc']:g} × {kw(s['pfc'])} kW = {kw(s['pdc'])} kW   →   I_out = {s['pdc'] / vb:.1f} A at {vb:g} V"),
             "batt": ("BATTERY COVERS THE DIFFERENCE", BATT, "P_{batt} = P_{mot} / η_{inv} − η · P_{FC}",
@@ -659,7 +729,8 @@ class AnimPage:
         i = int(min(max(math.floor(t), 0), r.n - 2))
         f = min(max(t - i, 0), 1)
         out = {}
-        for k in ("pd", "pmel", "pbus", "pfc", "pdc", "pb", "ib", "vb", "soc", "ifc", "unmet"):
+        for k in ("pd", "pmel", "pbus", "pfc", "pdc", "pb", "ib", "vb", "soc", "ifc", "vfc", "h2", "h2_nlpm",
+                  "h2_used", "eta_fc", "unmet"):
             a = getattr(r, k)
             out[k] = a[i] + (a[i + 1] - a[i]) * f
         out["w"] = abs(out["pd"])
@@ -678,93 +749,128 @@ class AnimPage:
                 self.update(self.t, dt if self.playing else 0.0)
             except tk.TclError:
                 pass
-        self._job = self.cv.after(30, self._tick) if self.active else None
+        # wait what is left of the frame, but always leave time for clicks and redraws
+        spent = (time.perf_counter() - now) * 1000
+        self._job = self.cv.after(max(10, int(FRAME_MS - spent)), self._tick) if self.active else None
 
     def update(self, t, dt):
         if self.res is None:
             return
         s = self.sample(t)
         d, p, cv = self.d, self.p, self.cv
-        self._gset(self.g_fc, s["pfc"] / 1000, f"{kw(s['pfc'])} kW", f"I ≈ {s['ifc']:.1f} A at {p['V_fc']:.0f} V")
+        lf = min(max(s["pfc"] / d["P_fc_max"], 0), 1)
+        # -- left gauge
+        self._gset(self.g_fc, s["pfc"] / 1000, f"{kw(s['pfc'])} kW", f"{s['ifc']:.1f} A at {s['vfc']:.1f} V")
+        # -- right gauge
         self._gset(self.g_soc, s["soc"], f"{s['soc']:.1f} %",
                    f"I_batt {'+' if s['ib'] >= 0 else '−'}{abs(s['ib']):.1f} A")
-        self._flow(self.wires["fc"], s["pfc"], dt)
-        self._flow(self.wires["dc"], s["pdc"], dt)
-        self._flow(self.wires["m1"], s["pbus"], dt)
-        self._flow(self.wires["m2"], s["pd"], dt)
-        self._flow(self.wires["b"], -s["pb"], dt)
-        cv.itemconfigure(self.lab["fc"], text=f"{kw(s['pfc'])} kW")
-        cv.itemconfigure(self.lab["dc"], text=f"{kw(s['pdc'])} kW")
-        cv.itemconfigure(self.lab["m"], text=f"{'−' if s['pbus'] < 0 else ''}{abs(s['pbus']) / 1000:.2f} kW")
-        cv.itemconfigure(self.lab["b"], text=f"{sg(s['pb'])} kW "
-                         + ("▲ discharge" if s["pb"] > 8 else "▼ charge" if s["pb"] < -8 else ""))
-        lf = min(max(s["pfc"] / d["P_fc_max"], 0), 1)
+        # -- hydrogen tank, regulator, readout
+        used = s["h2_used"]
+        left = min(max(1 - used / p["m_tank"], 0), 1)
+        self._xy(self.tank_bar, (self.X(51), self.Y(453), self.X(51 + 188 * left), self.Y(460)))
+        self._cfg(self.tank_lab, text=f"{left * 100:.1f} %")
+        self._cfg(self.h2_lab[0], text=f"H₂ used {used:.2f} g")
+        self._cfg(self.h2_lab[1], text=f"{s['h2'] * 1000:5.1f} mg/s · {s['h2_nlpm']:.2f} NL/min")
+        self._cfg(self.h2_lab[2], text=f"η_FC = {s['eta_fc'] * 100:.0f} % (LHV)" if s["ifc"] > 0.05 else "η_FC = - (idle)")
+        self._cfg(self.h2_lab[3], text=f"tank {p['m_tank']:g} g · {self.res.summary['H2 NL']:.1f} NL/cycle")
+        self.h2ph = (self.h2ph + dt * (10 + 70 * lf)) % 43
+        for i, it in enumerate(self.h2dots):
+            x = 302 + (self.h2ph + i * 10.75) % 43
+            self._xy(it, (self.X(x - 2.6), self.Y(382.4), self.X(x + 2.6), self.Y(387.6)))
+        # -- stack
         col = mix(PAPER, FC, .15 + .8 * round(lf, 2))
         if col != self.mea_col:
             self.mea_col = col
             for m in self.meas:
-                cv.itemconfigure(m, fill=col)
-        self.h2ph = (self.h2ph + dt * (10 + 70 * lf)) % 43
-        for i, it in enumerate(self.h2dots):
-            x = 302 + (self.h2ph + i * 10.75) % 43
-            cv.coords(it, self.X(x - 2.6), self.Y(382.4), self.X(x + 2.6), self.Y(387.6))
+                self._cfg(m, fill=col)
         self.dropph = (self.dropph + dt * (8 + 50 * lf)) % 45
         for i, it in enumerate(self.drops):
             y = 518 + (self.dropph + i * 15) % 45
-            cv.coords(it, *self.P([(540, y - 5), (544, y + 1), (540, y + 4), (536, y + 1)]))
-            cv.itemconfigure(it, state="normal" if lf > .05 and (self.dropph + i * 15) % 45 < 34 else "hidden")
+            self._xy(it, self.P([(540, y - 5), (544, y + 1), (540, y + 4), (536, y + 1)]))
+            self._cfg(it, state="normal" if lf > .05 and (self.dropph + i * 15) % 45 < 34 else "hidden")
+        self._flow(self.wires["fc"], s["pfc"], dt)
+        self._cfg(self.lab["fc"], text=f"{kw(s['pfc'])} kW")
+        # -- DC/DC, bus, inverter, battery
+        self._flow(self.wires["dc"], s["pdc"], dt)
+        self._flow(self.wires["m1"], s["pbus"], dt)
+        self._flow(self.wires["b"], -s["pb"], dt)
+        self._cfg(self.lab["dc"], text=f"{kw(s['pdc'])} kW")
+        self._cfg(self.lab["m"], text=f"{'−' if s['pbus'] < 0 else ''}{abs(s['pbus']) / 1000:.2f} kW")
+        self._cfg(self.lab["b"], text=f"{sg(s['pb'])} kW "
+                  + ("▲ discharge" if s["pb"] > 8 else "▼ charge" if s["pb"] < -8 else ""))
         self.pwmph = (self.pwmph + dt * (60 if s["pfc"] > 8 else 0)) % 16
         pts = [(self.pwm_x + x, 406 if (x + self.pwmph) % 16 < 8 else 414) for x in range(0, 49, 2)]
-        cv.coords(self.pwm, *self.P(pts))
-        self.rot_a = (self.rot_a + dt * s["w"] * 0.6) % 360
-        a = self.rot_a
-        for k, it in enumerate(self.magnets):
-            cv.coords(it, *self.P(rot([(MX + 40, MY - 15), (MX + 53, MY - 15), (MX + 53, MY + 15), (MX + 40, MY + 15)],
-                                      a + k * 90, MX, MY)))
-        for k, it in enumerate(self.holes):
-            ar = math.radians(a + k * 90 + 45)
-            hx, hy = MX + 28 * math.cos(ar), MY + 28 * math.sin(ar)
-            cv.coords(it, self.X(hx - 6), self.Y(hy - 6), self.X(hx + 6), self.Y(hy + 6))
-        cv.coords(self.key, *self.P(rot([(MX - 3, MY - 15), (MX + 3, MY - 15), (MX + 3, MY - 9), (MX - 3, MY - 9)],
-                                        a, MX, MY)))
+        self._xy(self.pwm, self.P(pts))
         rg = s["pd"] < -10
-        cv.itemconfigure(self.regen, fill=MOT if rg else mix(PAPER, MOT, .2))
-        cv.itemconfigure(self.regen_t, fill=MOT if rg else mix(PAPER, MOT, .2))
+        self._cfg(self.regen, fill=MOT if rg else mix(PAPER, MOT, .2))
+        self._cfg(self.regen_t, fill=MOT if rg else mix(PAPER, MOT, .2))
         soc_r = round(s["soc"], 1)
         if soc_r != self.cell_soc:
             self.cell_soc = soc_r
             f = min(max(s["soc"] / 100, 0), 1)
             for it, x, y, w, h in self.cells:
                 cv.coords(it, self.X(x), self.Y(y + h * (1 - f)), self.X(x + w), self.Y(y + h))
+        # -- motor
+        self._flow(self.wires["m2"], s["pd"], dt)
+        self.rot_a = (self.rot_a + dt * s["w"] * 0.6) % 360
+        a = self.rot_a
+        for k, it in enumerate(self.magnets):
+            self._xy(it, self.P(rot([(MX + 40, MY - 15), (MX + 53, MY - 15), (MX + 53, MY + 15), (MX + 40, MY + 15)],
+                                    a + k * 90, MX, MY)))
+        for k, it in enumerate(self.holes):
+            ar = math.radians(a + k * 90 + 45)
+            hx, hy = MX + 28 * math.cos(ar), MY + 28 * math.sin(ar)
+            self._xy(it, (self.X(hx - 6), self.Y(hy - 6), self.X(hx + 6), self.Y(hy + 6)))
+        self._xy(self.key, self.P(rot([(MX - 3, MY - 15), (MX + 3, MY - 15), (MX + 3, MY - 9), (MX - 3, MY - 9)],
+                                      a, MX, MY)))
         # chart
         r = self.res
         x = self.cx(t)
-        k = max(1, min(len(self.idx) - 1, int(t / (self.idx[1] - self.idx[0])) if len(self.idx) > 1 else 0))
+        k = max(1, min(len(self.idx) - 1, int(t / self.stepi)))
+        full = k // CHUNK
+        if full != self.full_shown:
+            lo, hi = sorted((full, self.full_shown))
+            st = "normal" if full > self.full_shown else "hidden"
+            for items, _h in self.chunks.values():
+                for it in items[lo:hi]:
+                    cv.itemconfigure(it, state=st)
+            for it in self.area_chunks[lo:hi]:
+                cv.itemconfigure(it, state=st)
+            self.full_shown = full
+        a0 = 2 * full * CHUNK
         for key, (pts, col, wdt) in self.series.items():
-            cv.coords(self.past[key], *pts[:2 * (k + 1)])
-        fc = self.series["pfc"][0][:2 * (k + 1)]
-        cv.coords(self.area, fc[0], self.area_base, *fc, fc[-2], self.area_base)
-        cv.coords(self.runner, self.X(x), self.Y(CY0 - 4), self.X(x), self.Y(CY1 + 4))
+            seg = pts[a0: 2 * (k + 1)]
+            if len(seg) < 4:
+                seg = seg + seg
+            self._xy(self.chunks[key][1], seg)
+        fc = self.series["pfc"][0][a0: 2 * (k + 1)]
+        if len(fc) < 4:
+            fc = fc + fc
+        self._xy(self.area_head, [fc[0], self.area_base, *fc, fc[-2], self.area_base])
+        self._xy(self.runner, (self.X(x), self.Y(CY0 - 4), self.X(x), self.Y(CY1 + 4)))
         for it, v, rr in ((self.dot, s["pd"], 4.6), (self.dot_fc, s["pfc"], 3.6)):
             yy = self.cy(v)
-            cv.coords(it, self.X(x - rr), self.Y(yy - rr), self.X(x + rr), self.Y(yy + rr))
+            self._xy(it, (self.X(x - rr), self.Y(yy - rr), self.X(x + rr), self.Y(yy + rr)))
         bx = min(max(x, CX0 + 38), CX1 - 38)
-        cv.coords(self.run_box, self.X(bx - 38), self.Y(855), self.X(bx + 38), self.Y(871))
-        cv.coords(self.run_lab, self.X(bx), self.Y(867 + 0.22 * 11.5))
-        cv.itemconfigure(self.run_lab, text=f"t = {t:.0f} s")
+        self._xy(self.run_box, (self.X(bx - 38), self.Y(855), self.X(bx + 38), self.Y(871)))
+        self._xy(self.run_lab, (self.X(bx), self.Y(867 + 0.22 * 11.5)))
+        self._cfg(self.run_lab, text=f"t = {t:.0f} s")
         # formula + mode
         F = self.formulas(s)
         self.fx_timer += dt
         if s["pd"] < -10:
             key = "regen"
         else:
-            order = ["mot", "fc", "dc", "batt", "bv", "soc"]
+            order = ["mot", "fc", "h2", "dc", "batt", "bv", "soc"]
             if self.fx_timer > 4.5:
                 self.fx_timer = 0.0
                 self.fx_i = (self.fx_i + 1) % len(order)
             key = order[self.fx_i]
         self._show_fx(key, F)
-        cv.itemconfigure(self.fx_val, text=F[self.fx_cur][3])
+        self._cfg(self.fx_val, text=F[self.fx_cur][3])
         self._mode(s)
-        self.t_var.set(t)
-        self.t_lab.configure(text=f"{t:5.0f} / {r.T} s")
+        ts = int(t)
+        if ts != self._t_shown:          # the slider and label only change once per simulated second
+            self._t_shown = ts
+            self.t_var.set(ts)
+            self.t_lab.configure(text=f"{ts:5d} / {r.T} s")
