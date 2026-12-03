@@ -76,9 +76,9 @@ The same equations run in the Python app (p12_fuel_cell_app), so both give the s
 
 ## Simscape system model (P12_FCEV.slx)
 
-A physical model laid out like the MathWorks *Fuel Cell Electric Vehicle Reference Application*,
-but without the vehicle (the input is a power profile): Power profile -> Controllers (EMS) ->
-Electric plant (Simscape network) -> Logging and visualization.
+A physical model built only from standard library blocks (Simscape, Simscape Electrical, Simscape Gas),
+laid out like the MathWorks *Fuel Cell Electric Vehicle Reference Application* but without the vehicle
+(the input is a power profile): Power profile -> Controllers (EMS) -> Electric plant -> Logging and visualization.
 
 ```matlab
 run_P12('mode', 'simscape')      % run P12_FCEV.slx, compare with the plain MATLAB run
@@ -86,19 +86,27 @@ build_P12_FCEV                   % regenerate all part blocks, their test models
 test_P12_blocks                  % run every part test model and check it against hand calculations
 ```
 
-Electric plant: FC stack -> averaged DC-DC (power command from the EMS) -> 36 V DC bus <- battery
-(Rint) through its own bidirectional DC-DC that holds the bus voltage; the motor + inverter is a
-power load on the bus. Each part is a Subsystem Reference file in its own folder:
+Electric plant: H2 tank -> Fuel Cell -> buck DC-DC (current reference from the EMS power command) ->
+36 V DC bus <- Battery through a bidirectional DC-DC that holds the bus voltage; the motor + inverter
+draws its power from the bus. Each part is a Subsystem Reference file in its own folder:
 
-| Part block | Simscape component | Test model | Parameters |
+| Part block | Library blocks | Test model | Parameters |
 |---|---|---|---|
-| `FC/P12_FC.slx` | `p12_fc_stack.ssc` (polarisation curve) + H2 by Faraday, tank level | `P12_FC_test.slx` (2.5 Ohm, 52.08 V) | `FC_init.m` |
-| `DC-DC/P12_DCDC.slx` | `p12_dcdc_avg.ssc` (power controlled, duty cycle out) | `P12_DCDC_test.slx` | `DCDC_init.m` |
-| `Battery/P12_Battery.slx` | `p12_battery_rint.ssc` + `p12_bus_converter.ssc` | `P12_Battery_test.slx` (1 kW load) | `Battery_init.m` (`eta_conv`) |
-| `Motor/P12_Motor.slx` | `motor_inverter.m` map + `p12_power_load.ssc` | `P12_Motor_test.slx` | `Motor_init.m` |
-| `EMS/P12_EMS.slx` | `ems_rule.m`, 1 s steps | `P12_EMS_test.slx` (800 W step) | `EMS_init.m` |
+| `FC/P12_FC.slx` | Fuel Cell (ee_lib, detailed, as in FC.slx), PS Constant pressures, H2/air flow from the current (Faraday), Temperature Source (cooling at T_nom) | `P12_FC_test.slx` (2.5 Ohm -> 52.1 V / 20.85 A) | `FC_init.m` |
+| `H2Tank/P12_H2Tank.slx` | Gas Properties (G) = hydrogen, Constant Volume Chamber (G), Flow Rate Source (G) = FC draw, Reservoir (G) = regulator, Pressure & Temperature Sensor (G) | `P12_H2Tank_test.slx` (rated draw, 10 min) | `H2Tank_init.m`, `m_tank` in `FC_init.m` |
+| `DC-DC/P12_DCDC.slx` | Average-Value DC-DC Converter (buck, current controlled) | `P12_DCDC_test.slx` | `DCDC_init.m` |
+| `Battery/P12_Battery.slx` | Battery (ee_lib, finite capacity, charge output) + DC-DC Converter (bidirectional, 36 V) | `P12_Battery_test.slx` (1 kW load) | `Battery_init.m` (`eta_conv`, `V1_frac`, `AH1_frac`) |
+| `Motor/P12_Motor.slx` | Motor & Drive (System Level) with an efficiency map, Ideal Angular Velocity Source | `P12_Motor_test.slx` | `Motor_init.m` (`n_motor`) |
+| `EMS/P12_EMS.slx` | MATLAB Function (`ems_rule.m`), 1 s steps | `P12_EMS_test.slx` (800 W step) | `EMS_init.m` |
 
-A part owner can open their `P12_<part>.slx` and change it (for example replace the custom component
-with a Simscape Electrical block) as long as the ports stay the same; `P12_FCEV.slx` picks it up.
-Note: `build_P12_FCEV` regenerates these files, so after hand edits do not run it again
-(or run `build_P12_FCEV('system')`, which only rebuilds the top model).
+Notes:
+- The profile gives power, not speed, so the motor shaft turns at a constant `n_motor` and the
+  torque command is P / w.
+- The FC stack is held at `T_nom` (the cooling removes `P_heat`); the original FC.slx thermal setup
+  (1e-4 m^2 convection, 1000 J/K) would overheat over a 30 min cycle.
+- The library Fuel Cell curve is not the same as the fitted curve in `fc_stack.m`, so hydrogen use
+  differs from the plain MATLAB run by a few percent (FTP-75: 2.07 g vs 2.01 g).
+
+A part owner can open their `P12_<part>.slx` and change it as long as the ports stay the same;
+`P12_FCEV.slx` picks it up. `build_P12_FCEV` regenerates these files, so after hand edits do not run it
+again (or run `build_P12_FCEV('system')`, which only rebuilds the top model).

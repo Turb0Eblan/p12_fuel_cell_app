@@ -47,3 +47,9 @@ response_time   = 30;                  % s — Simscape Battery block "response 
 % system model it connects through a bidirectional converter that holds
 % the bus voltage. 1 = lossless (same as run_P12 script / the app).
 eta_conv     = 1.0;       % — efficiency of the battery converter (e.g. 0.95-0.97)
+
+%% --- Library Battery block in P12_Battery.slx (Simscape Electrical) ---
+% Open-circuit voltage = E0 when full; the curve passes through V1 at
+% charge AH1 (block parameters "Voltage V1 when charge is AH1").
+V1_frac      = 0.95;      % — V1 = V1_frac * E0
+AH1_frac     = 0.30;      % — AH1 = AH1_frac * Q_pack

@@ -59,6 +59,9 @@ elseif strcmpi(opt.mode, 'simscape')
     for f = {'P_dem','P_bus','I_bus','P_fc','I_fc','V_fc','H2_gps','H2_nlpm','D','I_dc','SOC','I_batt','V_batt','P_batt'}
         v = so.get(f{1});  out.(f{1}) = v(1:n);
     end
+    for f = {'P_heat', 'p_tank', 'm_H2', 'tank_pct'}          % library-block extras
+        if any(strcmp(so.who, f{1})), v = so.get(f{1}); out.(f{1}) = v(1:n); end
+    end
     out.H2_used = cumsum(out.H2_gps) * P.dt;
     out.eta_fc = zeros(n, 1);
     on = out.H2_gps > 0;
@@ -67,6 +70,10 @@ elseif strcmpi(opt.mode, 'simscape')
     h2s = sum(out.H2_gps);  h2r = sum(ref.H2_gps(1:n));
     fprintf('Simscape vs plain MATLAB: H2 %.3f g vs %.3f g (%.1f %%), SOC end %.2f vs %.2f %%, max |dSOC| %.2f %%\n', ...
         h2s, h2r, (h2s / h2r - 1) * 100, out.SOC(end), ref.SOC(n), max(abs(out.SOC - ref.SOC(1:n))));
+    if isfield(out, 'p_tank')
+        fprintf('H2 tank (Simscape Gas): %.1f -> %.1f bar, %.1f g left; FC heat to remove: max %.0f W\n', ...
+            out.p_tank(1), out.p_tank(end), out.m_H2(end), max(out.P_heat));
+    end
     lim = P.batt.I_max;
     if max(out.I_batt) > lim || min(out.SOC) < P.batt.SOC_min || max(out.SOC) > P.batt.SOC_max
         fprintf('  WARNING: battery outside its limits (I max %.1f A vs %g A, SOC %.1f-%.1f %%)\n', ...

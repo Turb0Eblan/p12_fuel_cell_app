@@ -4,7 +4,8 @@ function [t, P_dem, v, name] = P12_profile(P, cycle)
 %   [t, P_dem, v, name] = P12_profile(P, cycle)   'FTP-75' | 'UDDS' | 'HWFET' | 'US06'
 %                                                 or a .mat / .csv file (t [s], P [W])
 %   v is the speed [m/s] for EPA cycles, [] for a power file.
-%   The trace is scaled to P.mot.P_peak and regeneration is clipped at -P.mot.P_regen.
+%   1 kW scenario: the trace is scaled to P.mot.P_peak. Car scenario: real road-load
+%   power of the car (P.veh) at the motor shaft. Regeneration is clipped at -P.mot.P_regen.
 
 if nargin < 2 || isempty(cycle), cycle = P.prof.cycle; end
 root = fileparts(fileparts(mfilename('fullpath')));      % p12_matlab
@@ -29,8 +30,11 @@ if ~isempty(v)
     a = gradient(v);
     p = pr.mass*a.*v + pr.c_rr*pr.mass*9.81*v + 0.5*pr.rho*pr.CdA*v.^3;
 end
-if max(p) > 0
-    p = p * P.mot.P_peak / max(p);
+if ~isfield(P.prof, 'scale') || P.prof.scale
+    if max(p) > 0, p = p * P.mot.P_peak / max(p); end      % 1 kW lab system: shape only
+elseif ~isempty(v)
+    g = P.prof.eta_gear;                                   % car: real wheel power -> motor shaft
+    p(p > 0) = p(p > 0) / g;  p(p < 0) = p(p < 0) * g;
 end
 P_dem = min(max(p(:), -P.mot.P_regen), P.mot.P_peak);
 t = (0:numel(P_dem)-1)' * P.dt;

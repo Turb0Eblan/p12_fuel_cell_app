@@ -36,3 +36,8 @@ I_bus_regen    = -P_regen_peak*eta_inv/Vbus + I_aux; % A — current returned at
 %   t=0s: 0 W | t=2s: +1000 W (motoring) | t=4s: -300 W (regen) | t=6s: 0 W
 t_profile    = [0 2 4 6];          % s
 P_profile    = [0 1000 -300 0];    % W
+
+%% --- Library Motor & Drive (System Level) block in P12_Motor.slx ---
+% The input is a power profile, not a speed, so the shaft runs at a constant
+% speed and the torque command is P_demand / omega.
+n_motor      = 3000;      % rpm — shaft speed (PLACEHOLDER, e.g. rated speed of the motor)
