@@ -41,3 +41,9 @@ Rload        = 1.89;      % Ohm — hand-calc target: V~43.5 V, I~23.0 A, P~1.0 
 %% --- Reserved for future integration (not used by the standalone test) ---
 I_discharge_max = Np * I_cell_max;     % A — pack max continuous discharge ~= 30 A
 response_time   = 30;                  % s — Simscape Battery block "response time" (PLACEHOLDER)
+
+%% --- Battery DC-DC to the 36 V bus (P12_FCEV.slx) ---
+% The 43-47 V pack cannot sit directly on the 36 V bus; in the Simscape
+% system model it connects through a bidirectional converter that holds
+% the bus voltage. 1 = lossless (same as run_P12 script / the app).
+eta_conv     = 1.0;       % — efficiency of the battery converter (e.g. 0.95-0.97)

@@ -8,3 +8,5 @@ p12_matlab/slprj/
 *.slxc
 *.asv
 *.autosave
+# simulation results written by run_P12
+p12_matlab/_exchange/

@@ -1,0 +1,43 @@
+component p12_fc_stack
+% P12 PEM fuel cell stack
+% Polarisation curve (same form as the Simscape Fuel Cell block + a
+% concentration term so the voltage collapses at ilim):
+%   V = N*[Eoc - A*ln(I/i0) + B*ln(1 - I/ilim)] - Ri*I
+% Outputs: I stack current [A] (for the hydrogen use), V stack voltage [V]. Parameters: FC_init.m.
+
+    nodes
+        p = foundation.electrical.electrical; % +:right
+        n = foundation.electrical.electrical; % -:right
+    end
+    outputs
+        I = {0, 'A'}; % I:left
+        V = {0, 'V'}; % V:left
+    end
+    parameters
+        N    = {48, '1'};      % Number of cells
+        Eoc  = {1.349, 'V'};   % Open-circuit voltage per cell (effective)
+        A    = {0.03, 'V'};    % Tafel slope per cell
+        i0   = {0.005, 'A'};   % Exchange current
+        Ri   = {0.01, 'Ohm'};  % Stack ohmic resistance
+        B    = {0.03, 'V'};    % Concentration loss coefficient per cell
+        ilim = {74, 'A'};      % Limiting current
+    end
+    variables
+        i = {0, 'A'}; % Current
+        v = {0, 'V'}; % Voltage
+    end
+    branches
+        i : p.i -> n.i;
+    end
+    intermediates
+        Io = -i;
+        Ia = if Io > i0, Io else i0 end;
+        x  = if Io < 0.999*ilim, Io/ilim else 0.999 end;
+    end
+    equations
+        v == p.v - n.v;
+        v == N*(Eoc - A*log(Ia/i0) + B*log(1 - x)) - Ri*Io;
+        I == Io;
+        V == v;
+    end
+end

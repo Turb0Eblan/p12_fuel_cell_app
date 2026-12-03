@@ -1,0 +1,31 @@
+component p12_power_load
+% P12 motor + inverter seen from the DC bus: a controlled power load
+% Draws P from the bus (P < 0: regenerative braking puts power back).
+% The efficiency map is applied in Simulink before this block.
+
+    inputs
+        P = {0, 'W'}; % P:left
+    end
+    outputs
+        I = {0, 'A'}; % I:left
+    end
+    nodes
+        p = foundation.electrical.electrical; % +:right
+        n = foundation.electrical.electrical; % -:right
+    end
+    parameters
+        vmin = {1, 'V'}; % Lowest voltage used in I = P/V
+    end
+    variables
+        i = {0, 'A'}; % Current
+        v = {0, 'V'}; % Voltage
+    end
+    branches
+        i : p.i -> n.i;
+    end
+    equations
+        v == p.v - n.v;
+        i == P / (if v > vmin, v else vmin end);
+        I == i;
+    end
+end

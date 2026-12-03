@@ -1,0 +1,47 @@
+component p12_dcdc_avg
+% P12 averaged DC-DC converter (power controlled)
+% Draws the commanded power P from the input side and delivers eta*P to the
+% output side (constant efficiency, no switching). Works as buck or boost.
+% Output D = ideal duty cycle: buck Vout/Vin, boost 1 - Vin/Vout.
+% Parameters: DCDC_init.m.
+
+    inputs
+        P = {0, 'W'}; % P:left
+    end
+    outputs
+        D = {0, '1'};    % D:right
+        Iout = {0, 'A'}; % Iout:right
+    end
+    nodes
+        p1 = foundation.electrical.electrical; % in+:left
+        n1 = foundation.electrical.electrical; % in-:left
+        p2 = foundation.electrical.electrical; % out+:right
+        n2 = foundation.electrical.electrical; % out-:right
+    end
+    parameters
+        eta  = {0.95, '1'}; % Efficiency
+        vmin = {1, 'V'};    % Lowest voltage used in I = P/V
+    end
+    variables
+        i1 = {0, 'A'}; % Input current
+        i2 = {0, 'A'}; % Output current
+        v1 = {0, 'V'}; % Input voltage
+        v2 = {0, 'V'}; % Output voltage
+    end
+    branches
+        i1 : p1.i -> n1.i;
+        i2 : p2.i -> n2.i;
+    end
+    intermediates
+        v1s = if v1 > vmin, v1 else vmin end;
+        v2s = if v2 > vmin, v2 else vmin end;
+    end
+    equations
+        v1 == p1.v - n1.v;
+        v2 == p2.v - n2.v;
+        i1 == P / v1s;
+        i2 == -eta * P / v2s;
+        Iout == -i2;
+        D == if v2s < v1s, v2s / v1s else 1 - v1s / v2s end;
+    end
+end

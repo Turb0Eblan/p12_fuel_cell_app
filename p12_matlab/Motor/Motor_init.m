@@ -14,11 +14,12 @@
 %   I_bus = P_elec/Vbus + I_aux
 
 %% --- Bus / interface (matches the proposed DC-DC output, DCDC_init.m) ---
-Vbus         = 72;        % V — same proposed bus voltage as DC-DC (confirm with team)
+Vbus         = 36;        % V — same bus voltage as DC-DC (36 V)
 
 %% --- Motor/inverter parameters ---
 eta_inv      = 0.95;      % — inverter efficiency (per Excel "Motor" sheet, already assumed)
-P_aux        = 300;       % W — auxiliary load (per Excel "Motor" sheet, already assumed)
+P_aux        = 0;         % W — auxiliary load. Excel "Motor" sheet: 300 W; 0 = traction only
+                          %     (same default as p12_fuel_cell_app; set 300 to include it)
 I_aux        = P_aux/Vbus;% A
 
 %% --- Power target (~1 kW peak, per supervisor's scaling instruction) ---

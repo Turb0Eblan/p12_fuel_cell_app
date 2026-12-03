@@ -61,3 +61,15 @@ Rload         = 2.5;                 % Ohm — gives P~1.086 kW with the current
 
 %% --- Solver ---
 T_init        = T_nom;               % K — initial temperature target
+
+%% --- Averaged stack model for run_P12 / p12_fuel_cell_app (FC.slx does not use these) ---
+% fc_stack.m uses V(I) = N*[E_oc - A*ln(I/i0) + B_conc*ln(1 - I/i_lim)] - Ri*I.
+% E_oc is fitted in P12_params so the curve passes through the validated
+% Simulink point below. Note: 52.08 V / 48 cells = 1.085 V per cell, i.e.
+% ~87 % LHV efficiency, which a real PEM stack does not reach -> Eoc, A, Ri
+% above are still placeholders.
+V_test        = 52.08;               % V   — validated FC.slx run, Rload = 2.5 Ohm
+I_test        = 20.84;               % A
+B_conc        = 0.03;                % V   — concentration loss coefficient (estimate)
+U_f           = 1.0;                 % —   — H2 utilisation (1 = no purge loss)
+m_tank        = 100;                 % g   — usable H2 in the tank (assumption)

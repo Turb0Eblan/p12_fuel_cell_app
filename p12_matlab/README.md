@@ -40,3 +40,65 @@ Shared tracker and dates — in `Project12_FC_battery_data.xlsx` (sheet Overview
 The final power profile from Yann Bultel. Using a placeholder for now — an
 FTP-75 power trace from the reference model, rescaled to a 1 kW peak
 (`P12_Motor_output_v1.mat` in `/_exchange`), to be replaced once the real profile arrives.
+
+## How to run the whole system
+
+In MATLAB, with `p12_matlab` as the current folder:
+
+```matlab
+run_P12                          % FTP-75, Simulink model, plots, summary, saves _exchange/P12_System_output_vN.mat
+run_P12('cycle', 'US06')         % 'FTP-75' | 'UDDS' | 'HWFET' | 'US06' | a .mat/.csv file with t [s], P [W]
+run_P12('mode', 'script')        % plain MATLAB, no Simulink
+run_P12('rebuild', true)         % regenerate P12_System.slx from build_P12_model.m
+```
+
+`P12_System.slx` can also be opened and run with the Run button: its InitFcn calls `P12_setup.m`.
+
+| File | What it is |
+|---|---|
+| `run_P12.m` | main launcher: runs the system, compares Simulink with plain MATLAB, prints the summary, plots |
+| `P12_params.m` | collects every part's `*_init.m` into one struct `P` |
+| `P12_setup.m` | puts `P12`, the profile and the stop time into the base workspace (model InitFcn) |
+| `build_P12_model.m` | generates `P12_System.slx`: one MATLAB Function block per part, 1 s fixed step |
+| `P12_sim_script.m` | the same system in plain MATLAB (reference for the Simulink run) |
+| `FC/fc_stack.m`, `fc_voltage.m` | polarisation curve, stack current for a power, H2 (Faraday), efficiency |
+| `Battery/battery_pack.m` | Rint pack with current and SOC limits |
+| `DC-DC/dcdc_avg.m` | averaged converter, buck/boost duty cycle |
+| `Motor/motor_inverter.m` | motor + inverter efficiency, regen, auxiliary load |
+| `EMS/ems_rule.m`, `EMS_init.m` | fuel cell / battery split (filtered demand, SOC correction, ramp) |
+| `Profile/P12_profile.m`, `Profile_init.m` | power demand from EPA cycles (`../profiles`) or a file |
+| `*/test_*.m` | each part on its own, with a plot |
+
+Each person edits only their own folder: the `*_init.m` file for numbers and the part function for
+equations. Inputs and outputs of each part function must stay the same, so the assembled model keeps
+working. A part can later be replaced in `P12_System.slx` by a Simscape subsystem with the same ports.
+The same equations run in the Python app (p12_fuel_cell_app), so both give the same numbers.
+
+## Simscape system model (P12_FCEV.slx)
+
+A physical model laid out like the MathWorks *Fuel Cell Electric Vehicle Reference Application*,
+but without the vehicle (the input is a power profile): Power profile -> Controllers (EMS) ->
+Electric plant (Simscape network) -> Logging and visualization.
+
+```matlab
+run_P12('mode', 'simscape')      % run P12_FCEV.slx, compare with the plain MATLAB run
+build_P12_FCEV                   % regenerate all part blocks, their test models and P12_FCEV.slx
+test_P12_blocks                  % run every part test model and check it against hand calculations
+```
+
+Electric plant: FC stack -> averaged DC-DC (power command from the EMS) -> 36 V DC bus <- battery
+(Rint) through its own bidirectional DC-DC that holds the bus voltage; the motor + inverter is a
+power load on the bus. Each part is a Subsystem Reference file in its own folder:
+
+| Part block | Simscape component | Test model | Parameters |
+|---|---|---|---|
+| `FC/P12_FC.slx` | `p12_fc_stack.ssc` (polarisation curve) + H2 by Faraday, tank level | `P12_FC_test.slx` (2.5 Ohm, 52.08 V) | `FC_init.m` |
+| `DC-DC/P12_DCDC.slx` | `p12_dcdc_avg.ssc` (power controlled, duty cycle out) | `P12_DCDC_test.slx` | `DCDC_init.m` |
+| `Battery/P12_Battery.slx` | `p12_battery_rint.ssc` + `p12_bus_converter.ssc` | `P12_Battery_test.slx` (1 kW load) | `Battery_init.m` (`eta_conv`) |
+| `Motor/P12_Motor.slx` | `motor_inverter.m` map + `p12_power_load.ssc` | `P12_Motor_test.slx` | `Motor_init.m` |
+| `EMS/P12_EMS.slx` | `ems_rule.m`, 1 s steps | `P12_EMS_test.slx` (800 W step) | `EMS_init.m` |
+
+A part owner can open their `P12_<part>.slx` and change it (for example replace the custom component
+with a Simscape Electrical block) as long as the ports stay the same; `P12_FCEV.slx` picks it up.
+Note: `build_P12_FCEV` regenerates these files, so after hand edits do not run it again
+(or run `build_P12_FCEV('system')`, which only rebuilds the top model).

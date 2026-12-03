@@ -1,0 +1,37 @@
+component p12_battery_rint
+% P12 battery pack, Rint model
+%   V = E0 - I*R  (I > 0 discharge),  SOC = SOC0 - integral(I dt)/Q
+% Outputs: SOC [%], I (discharge > 0) [A], V terminal voltage [V]. Parameters: Battery_init.m.
+
+    outputs
+        SOC = {0, '1'}; % SOC:right
+        I = {0, 'A'};   % I:right
+        V = {0, 'V'};   % V:right
+    end
+    nodes
+        p = foundation.electrical.electrical; % +:left
+        n = foundation.electrical.electrical; % -:left
+    end
+    parameters
+        E0   = {47.19, 'V'};    % Open-circuit voltage
+        R    = {0.1625, 'Ohm'}; % Pack internal resistance
+        Q    = {4, 'A*hr'};     % Pack capacity
+        SOC0 = {70, '1'};       % Initial SOC [%]
+    end
+    variables
+        i = {0, 'A'};                                   % Current p->n (charge > 0)
+        v = {0, 'V'};                                   % Terminal voltage
+        dq = {value = {0, 'C'}, priority = priority.high}; % Charge put in since t = 0
+    end
+    branches
+        i : p.i -> n.i;
+    end
+    equations
+        v == p.v - n.v;
+        v == E0 + i * R;
+        dq.der == i;
+        SOC == SOC0 + dq / Q * 100;
+        I == -i;
+        V == v;
+    end
+end
