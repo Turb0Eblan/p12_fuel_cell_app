@@ -3,9 +3,17 @@
 Simulation app and animated technical infographic of the **Project 12** fuel cell + battery hybrid powertrain
 (Overall Multidisciplinary Project, Grenoble INP – Ense3).
 
-Fuel cell stack → DC/DC buck → 36 V DC bus → battery pack + motor/generator, driven through a
-standard driving cycle scaled to a 1 kW peak. Two analog gauges (fuel cell power, battery SOC),
-a changing formula, and a power-vs-time chart with a synchronised runner.
+Fuel cell stack → DC/DC → DC bus → battery pack + motor → car, driven through a standard driving
+cycle. Two system sizes (top bar, **System**):
+
+- **Car (Mirai class)**, the default: 330-cell / 128 kW stack, boost to a 650 V bus, 134 kW motor,
+  2000 kg car, 5.6 kg H2. Real road-load power from the cycle speed. Values from
+  `p12_matlab/Car/Car_init.m`; the battery (96S20P of the team cell) is sized by `size_battery.m`.
+- **1 kW lab system**: the team's original values (`*_init.m`), the cycle scaled to a 1 kW peak.
+
+The fuel cell runs at an almost constant current (slow EMS, ramp limit), and the battery takes all
+the peaks. Two analog gauges (fuel cell power, battery SOC), a changing formula, the car with turning
+wheels and its speed, and a power-vs-time chart with a synchronised runner.
 
 ## Python app (change values, get results)
 
@@ -19,8 +27,8 @@ Pages (top bar):
   stack efficiency.
 - **Results**: every calculated value with its check (ok / > limit / FAIL) and charts of power,
   SOC and currents. The chart toolbar saves PNG/PDF.
-- **Parameters**: choose the fuel cell stack (team stack from `FC_init.m`, Horizon H-500, H-1000,
-  H-1000 XP, H-2000). Every stack value stays editable. Manufacturer and model of each component
+- **Parameters**: choose the fuel cell stack (car stack from `Car_init.m`, team stack from `FC_init.m`,
+  Horizon H-500, H-1000, H-1000 XP, H-2000). Every stack value stays editable. Manufacturer and model of each component
   are listed and editable too. Every input has its unit, default and source (`*_init.m`,
   datasheet, DC/DC table, or assumption). Double-click a value to change it, then press
   **Calculate**. Save / load as JSON.
@@ -41,7 +49,8 @@ collapses at i_lim:
 
     V(I) = N · [E_oc − A · ln(I / i0) + B · ln(1 − I / i_lim)] − R_i · I
 
-For each preset, E_oc is fitted so the curve passes through the rated / test point. The stack
+For each preset, E_oc is fitted so the curve passes through the rated / test point. For the car stack,
+A, R_i and B are fitted to the current sweep of the Simscape Fuel Cell block (within 0.3 V from 7 A to 741 A). The stack
 current at each second comes from this curve for the power the energy management asks for.
 Hydrogen use is from Faraday's law, ṁ = N · I / (2F · U_f) · M_H2. U_f covers purge losses; for the
 Horizon stacks it is set so the rated-point flow matches the datasheet L/min. The app reports grams,
@@ -54,11 +63,14 @@ The team stack preset reads `p12_matlab/FC/FC_init.m` when the file is present.
 ## MATLAB / Simulink part
 
 `p12_matlab/` holds the team's Simulink project (FCEV.prj) with one folder per subsystem
-(FC, Battery, DC-DC, Motor) and `_exchange` for verified block outputs. See `p12_matlab/README.md`.
+(FC, Battery, DC-DC, Motor, H2Tank, Vehicle, Car) and `_exchange` for verified block outputs.
+`P12_FCEV.slx` is the car, `P12_FCEV_1kW.slx` the 1 kW system, both from Simscape library blocks only.
+See `p12_matlab/README.md`.
 
 ## HTML animation
 
-Open `web/P12_powertrain_animation.html` in any current browser. Use it to record a video
+Open `web/P12_powertrain_animation.html` in any current browser. It still shows the 1 kW system with the
+motor (the Python app has the car). Use it to record a video
 (the Python app has no video export) or to show the animation without installing Python. It is a single self-contained file
 (inline SVG + JS, no dependencies).
 
@@ -71,7 +83,19 @@ regeneration is clipped at −300 W.
 
 ## Parameters
 
-From the team's `FC_init.m`, `Battery_init.m`, `DCDC_init.m`, `Motor_init.m`:
+Car (`p12_matlab/Car/Car_init.m`, public Mirai data as a guide):
+
+| Subsystem | Values |
+|---|---|
+| Car | 2000 kg, c_rr 0.009, CdA 0.70 m², wheel 0.334 m, 9:1 reduction, η_gear 0.97 |
+| Fuel cell | 330 cells, 300 cm²; 213.6 V / 600 A = 128.6 kW rated, 133 kW peak (Simscape block) |
+| H2 | 5.6 kg at 700 bar |
+| DC/DC | boost, η = 0.97, ~210–350 V → 650 V bus |
+| Battery | 96S20P team cell (INR18650-20Q): 348 V, 40 Ah, 13.9 kWh; 15 A / 4 A per cell discharge / charge |
+| Motor | 134 kW, 300 Nm, regen 60 kW, η = 0.93, auxiliaries 500 W |
+| EMS | τ = 1200 s, ramp 100 W/s, P_fc,min = 3 kW, SOC 60 % (25–85 %) |
+
+1 kW lab system, from the team's `FC_init.m`, `Battery_init.m`, `DCDC_init.m`, `Motor_init.m`:
 
 | Subsystem | Values | Status |
 |---|---|---|
@@ -82,7 +106,12 @@ From the team's `FC_init.m`, `Battery_init.m`, `DCDC_init.m`, `Motor_init.m`:
 
 ## Limitations
 
-- Driving cycles are EPA speed schedules converted to traction power with a generic small-car
+- Car: the stack efficiency is that of the stack only (no compressor or other balance of plant), so the
+  hydrogen use is lower than a real car's. The car model has no gradients and no HVAC.
+- Car: the battery is set by peak power (about 90 kW on US06 at 15 A per cell), not by energy; only
+  about 1.6 kWh of the 13.9 kWh is cycled. A high-power cell would make it much smaller (`size_battery.m`).
+
+- 1 kW system: driving cycles are EPA speed schedules converted to traction power with a generic
   road-load model, only to shape the trace before scaling. The project's official v1 profile is
   the FTP-75 fuel cell power trace from the reference model; load it as CSV to use it.
 - The fuel cell / battery power split is a simple rule-based strategy written for this

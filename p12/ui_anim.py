@@ -10,14 +10,26 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from .tiles import TiledCanvas
+from .params import CAR_GEAR, CAR_R_WHEEL
 from .style import PAPER, INK, INK2, RULE, FC, BATT, DC, MOT, GREY, SANS, MONO, SERIF, mix
 
 SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120]
 FRAME_MS = 33          # target frame time (about 30 fps)
 CHUNK = 40             # chart samples per line segment item
 ANCHOR = {"start": "sw", "middle": "s", "end": "se"}
-MX, MY = 1300, 385
+MX, MY = 1342, 452          # e-motor inside the car (rear axle drive)
+GY = 512                    # road
+WR, WF, WY = 1272, 1500, 478  # rear / front wheel centres
 CX0, CX1, CY0, CY1 = 80, 1560, 692, 850
+
+
+def nice_step(span, n_max):
+    """Smallest 1-2-2.5-5 step that splits span into at most n_max parts."""
+    k = 10 ** math.floor(math.log10(max(span, 1e-9) / n_max))
+    for m in (1, 2, 2.5, 5, 10):
+        if span / (m * k) <= n_max:
+            return m * k
+    return 10 * k
 
 
 def kw(x):
@@ -251,7 +263,8 @@ class AnimPage:
         self._speed_note()
         self.p, self.d = r.params, r.derived
         self.fx_i, self.fx_timer, self.fx_cur, self.mode_cur = 0, 0.0, None, None
-        self.rot_a, self.h2ph, self.dropph, self.pwmph = 0.0, 0.0, 0.0, 0.0
+        self.rot_a, self.h2ph, self.dropph, self.pwmph, self.wheel_a, self.road_ph = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        self.pn = max(self.p["P_peak"], 1.0)     # power that draws a full-width wire
         self._top()
         self._gauges()
         self._wires_base()
@@ -259,8 +272,10 @@ class AnimPage:
         self._wires_flow()
         self._callouts()
         self._chart()
-        self.text(800, 892, f"Project 12 — Fuel Cell + Battery Hybrid Powertrain · stack: {r.fc_preset} · battery, "
-                  "DC/DC, motor from Battery_init.m / DCDC_init.m / Motor_init.m (hand-calc, not yet in Simulink)"
+        src = ("car scenario: Car_init.m · same system in Simulink: p12_matlab/P12_FCEV.slx" if r.car else
+               "battery, DC/DC, motor from Battery_init.m / DCDC_init.m / Motor_init.m · Simulink: P12_FCEV_1kW.slx")
+        self.text(800, 892, f"Project 12 — Fuel Cell + Battery Hybrid Powertrain · {r.scenario} · stack: {r.fc_preset}"
+                  f" · {src}"
                   + (f"  ·  {len(r.changed)} value(s) edited" if r.changed else ""),
                   11.5, "middle", fill=INK2)
         self.update(self.t, 0.0)
@@ -325,9 +340,10 @@ class AnimPage:
 
     def _gauges(self):
         pmax = self.d["P_fc_max"]
-        top = max(0.4, math.ceil(pmax * 1.1 / 200) * 0.2)
-        major = 0.2 if top <= 1.6 else 0.5
-        self.g_fc = self._gauge(190, 122, 90, 0, top, major, major / 4, lambda v: f"{v:.1f}", FC,
+        major = max(0.2, nice_step(pmax * 1.1 / 1000, 7))
+        top = max(0.4, math.ceil(pmax * 1.1 / 1000 / major - 1e-9) * major)
+        dec = 1 if major < 1 else 0
+        self.g_fc = self._gauge(190, 122, 90, 0, top, major, major / 4, lambda v: f"{v:.{dec}f}", FC,
                                 "FUEL CELL POWER", "kW", [(pmax / 1000, f"{pmax / 1000:.2f} max")])
         self.g_soc = self._gauge(1410, 122, 90, 0, 100, 20, 5, lambda v: f"{v:.0f}", BATT, "BATTERY SOC", "%",
                                  [(self.p["SOC0"], f"start {self.p['SOC0']:g}")])
@@ -430,7 +446,8 @@ class AnimPage:
                                 capstyle="projecting")
         self.oval(960, 385, 5, INK, "")
         self.text(970, 474, f"DC bus  {p['V_bus']:g} V", 15, bold=True)
-        self.text(970, 491, "proposed · to confirm", 12, mono=True, fill=INK2)
+        self.text(970, 491, "HV bus" if self.res.car else "proposed · to confirm", 12,
+                  mono=True, fill=INK2)
         # inverter
         self.rect(1050, 355, 80, 60, PAPER, MOT, 2.2)
         self.text(1090, 376, "DC/AC", 11, "middle", bold=True, fill=MOT)
@@ -440,29 +457,8 @@ class AnimPage:
         self.regen = self.line([(1046, 402), (1005, 428), (968, 404)], mix(PAPER, MOT, .2), 2, smooth=True,
                                arrow="last", arrowshape=self._arrow())
         self.regen_t = self.text(972, 446, "regen → battery", 12, bold=True, fill=mix(PAPER, MOT, .2))
-        # motor
-        for a in range(0, 360, 15):
-            if 150 < a < 210:
-                continue
-            ar = math.radians(a)
-            self.line([(MX + 100 * math.cos(ar), MY + 100 * math.sin(ar)),
-                       (MX + 111 * math.cos(ar), MY + 111 * math.sin(ar))], INK, 3)
-        self.oval(MX, MY, 100, PAPER, INK, 2.4)
-        self.hatch(lambda x, y: 62 <= math.hypot(x - MX, y - MY) <= 92, (MX - 92, MY - 92, MX + 92, MY + 92), 4, 30,
-                   GREY, 0.7)
-        self.oval(MX, MY, 92, "", INK, 1.3)
-        self.oval(MX, MY, 62, PAPER, INK, 1.3)
-        for k in range(12):
-            self.poly(rot([(MX + 63, MY - 5.5), (MX + 85, MY - 5.5), (MX + 85, MY + 5.5), (MX + 63, MY + 5.5)],
-                          k * 30, MX, MY), MOT, INK, 0.8)
-        self.oval(MX, MY, 57, PAPER, INK, 1.6)
-        self.magnets = [self.poly([(0, 0), (1, 1), (0, 1)], MOT if k % 2 == 0 else INK2, INK, 0.8) for k in range(4)]
-        self.holes = [self.oval(MX, MY, 6, PAPER, INK, 1.1) for _ in range(4)]
-        self.oval(MX, MY, 13, PAPER, "")
-        self.hatch(lambda x, y: math.hypot(x - MX, y - MY) <= 13, (MX - 13, MY - 13, MX + 13, MY + 13), 6, 45, INK, .8)
-        self.oval(MX, MY, 13, "", INK, 1.6)
-        self.key = self.poly([(0, 0), (1, 1), (0, 1)], INK, "", 0)
-        self.rect(1190, 373, 12, 24)
+        # car (side view, cutaway): body, e-motor + reduction gear on the rear axle, wheels, road
+        self._car()
         # battery
         self.rect(810, 545, 300, 95, PAPER, BATT, 2.2)
         self.rect(952, 539, 16, 6, INK, "")
@@ -478,13 +474,60 @@ class AnimPage:
                 self.cells.append((self.rect(x + 2, y + 2, cw - 4, ch - 4, BATT, ""), x + 2, y + 2, cw - 4, ch - 4))
         self.cell_soc = None
 
+    def _car(self):
+        body = [(1205, 480), (1199, 430), (1203, 396), (1250, 386), (1300, 340), (1420, 333), (1478, 380),
+                (1548, 394), (1572, 418), (1576, 460), (1568, 480)]
+        self.poly(body, PAPER, INK, 2.4)
+        self.poly([(1262, 388), (1306, 349), (1356, 346), (1356, 386)], mix(PAPER, DC, .12), INK, 1.3)
+        self.poly([(1364, 386), (1364, 345), (1414, 342), (1462, 384)], mix(PAPER, DC, .12), INK, 1.3)
+        self.line([(1360, 392), (1360, 470)], INK, 1)                     # door line
+        self.line([(1462, 392), (1466, 470)], INK, 1)
+        self.rect(1548, 426, 22, 8, mix(PAPER, FC, .3), INK, 1)          # head lamp
+        self.text(1300, 420, "FCEV", 10, "middle", bold=True, fill=INK2)
+        # under-floor packaging (cutaway): FC stack under the bonnet, H2 tanks under the floor, battery at the rear
+        self.rect(1488, 402, 52, 34, mix(PAPER, FC, .25), FC, 1.2)
+        self.text(1514, 424, "FC", 10, "middle", bold=True, fill=FC)
+        for x in (1388, 1428):
+            self.poly(self.capsule_pts(x - 18, 452, 36, 18), mix(PAPER, FC, .2), FC, 1)
+        self.text(1408, 446, "H₂", 10, "middle", bold=True, fill=FC)
+        self.rect(1212, 440, 34, 22, mix(PAPER, BATT, .35), BATT, 1.1)
+        self.text(1229, 455, "batt", 9.5, "middle", fill=BATT)
+        for x in (WR, WF):                                              # wheel arches
+            self.oval(x, WY, 40, PAPER, "")
+            bb = (self.X(x - 40), self.Y(WY - 40), self.X(x + 40), self.Y(WY + 40))
+            self.cv.create_arc(*bb, start=0, extent=180, style="arc", outline=INK, width=max(1, 2.2 * self.s))
+        # e-motor: stator (hatched) and rotor with magnets, belt to the rear wheel = reduction gear
+        self.line([(MX, MY - 13), (WR, WY - 9)], INK2, 1.3)
+        self.line([(MX, MY + 13), (WR, WY + 9)], INK2, 1.3)
+        self.oval(MX, MY, 24, PAPER, INK, 1.8)
+        self.hatch(lambda x, y: 15 <= math.hypot(x - MX, y - MY) <= 23, (MX - 23, MY - 23, MX + 23, MY + 23), 3, 30,
+                   GREY, 0.7)
+        self.oval(MX, MY, 15, PAPER, INK, 1.1)
+        self.magnets = [self.poly([(0, 0), (1, 1), (0, 1)], MOT if k % 2 == 0 else INK2, INK, 0.6) for k in range(4)]
+        self.oval(MX, MY, 3.5, INK, "")
+        # HV cable from the inverter into the car
+        self.line([(1199, 385), (1218, 385), (1218, 430), (MX - 30, 430), (MX - 22, MY - 10)], MOT, 1.4)
+        # wheels
+        self.wheels = []
+        for x in (WR, WF):
+            self.oval(x, WY, 33, INK, "")
+            self.oval(x, WY, 22, PAPER, INK, 1.2)
+            spokes = [self.line([(x, WY), (x + 1, WY)], INK, 2.2) for _ in range(5)]
+            self.oval(x, WY, 5, PAPER, INK, 1.2)
+            self.wheels.append((x, spokes))
+        # road
+        self.line([(1180, GY), (1592, GY)], INK, 1.6)
+        self.road = [self.line([(0, 0), (1, 1)], INK2, 2) for _ in range(9)]
+        self.speed_t = self.text(1590, 544, "", 22, "end", mono=True, bold=True)
+        self.speed_s = self.text(1590, 561, "", 11, "end", mono=True, fill=INK2)
+
     @staticmethod
     def _arrow():
         return (8, 9, 3.5)
 
     # ------------------------------------------------------------ wires
     WIRES = [("fc", (605, 385), (700, 385), FC), ("dc", (880, 385), (957, 385), DC),
-             ("m1", (963, 385), (1050, 385), MOT), ("m2", (1130, 385), (1190, 385), MOT),
+             ("m1", (963, 385), (1050, 385), MOT), ("m2", (1130, 385), (1197, 385), MOT),
              ("b", (960, 503), (960, 539), BATT)]
 
     def _wires_base(self):
@@ -507,12 +550,12 @@ class AnimPage:
 
     def _flow(self, w, P, dt):
         a, b, L = w["a"], w["b"], w["L"]
-        on = abs(P) > 8
+        on = abs(P) > 8e-3 * self.pn
         direc = 1 if P >= 0 else -1
         if on:
-            w["ph"] = (w["ph"] + dt * (40 + 260 * abs(P) / 1000) * direc) % 20
+            w["ph"] = (w["ph"] + dt * (40 + 260 * min(abs(P) / self.pn, 1.5)) * direc) % 20
         ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-        width = round(max(1, (2 + 6 * abs(P) / 1100) * self.s) * 2) / 2
+        width = round(max(1, (2 + 6 * min(abs(P) / (1.1 * self.pn), 1.5)) * self.s) * 2) / 2
         col = w["c"] if on else mix(PAPER, w["c"], .3)
         for i, item in enumerate(w["pool"]):
             s0 = (i - 1) * 20 + w["ph"]
@@ -552,11 +595,14 @@ class AnimPage:
             f"I_out ≈ {d['I_dc_out']:.1f} A · P_out ≈ {d['P_dc_out'] / 1000:.2f} kW"])
         mi = r.info.get("mot", {})
         mline = [] if mi.get("maker", "not selected") == "not selected" else [f"{mi['maker']} {mi['model']}"]
-        self.callout([(1384, 330), (1430, 300)], ["motor / generator"] + mline +
-                     [f"P_peak ≈ {p['P_peak'] / 1000:g} kW", f"P_regen ≈ {p['P_regen']:g} W"])
-        self.callout([(1300, 301), (1300, 262), (1250, 262)], ["stator winding"], "end")
-        self.callout([(1328, 412), (1420, 452)], ["rotor, PM"])
-        self.callout([(1300, 385), (1395, 505)], ["shaft → wheel", "no vehicle model"])
+        if r.car:
+            car = ["fuel cell car · Mirai class", f"m = {p['mass']:g} kg · CdA = {p['CdA']:g} m²"]
+        else:
+            car = ["model car · 1 kW scale", "cycle shape scaled to P_peak"]
+        self.callout([(1380, 333), (1380, 262)], car)
+        self.callout([(MX + 6, MY + 22), (MX + 6, 574), (1440, 574), (1440, 592)],
+                     [f"e-motor + {CAR_GEAR:g}:1 gear" if r.car else "e-motor"] + ([] if r.car else mline) +
+                     [f"{p['P_peak'] / 1000:g} kW · regen {p['P_regen'] / 1000:g} kW"])
         bi = r.info.get("batt", {})
         lines = [(f"battery pack {p['Ns']}S{p['Np']}P · Li-ion", True),
                  (f"{bi.get('maker', '')} {bi.get('model', '')}".strip(), False),
@@ -565,7 +611,7 @@ class AnimPage:
         for i, (s, b) in enumerate(lines):
             self.text(800, 584 + i * 17, s, 15 if b else 12.5, "end", mono=not b, bold=b, fill=INK if b else INK2)
         right = [f"test: {d['V_batt_test']:.1f} V / {d['I_batt_test']:.0f} A / ≈{d['P_batt_test'] / 1000:.1f} kW",
-                 "hand-calc, not yet in Simulink",
+                 "sized by size_battery.m (power-limited)" if r.car else "team cell, Battery_init.m",
                  "on the bus voltage" if d["batt_on_bus"] else f"needs own DC/DC: {d['E0']:.0f} V vs {p['V_bus']:g} V bus"]
         if p["Ns"] > 20 or p["Np"] > 3:
             right.append("drawing shows part of the cells")
@@ -576,8 +622,11 @@ class AnimPage:
     # ------------------------------------------------------------ chart
     def _chart(self):
         r = self.res
-        lo = min(-400, math.floor(min(r.pd.min(), r.pb.min()) / 100) * 100 - 100)
-        hi = max(1100, math.ceil(max(r.pd.max(), r.pfc.max(), r.pb.max()) / 100) * 100 + 100)
+        pmn, pmx = min(r.pd.min(), r.pb.min()), max(r.pd.max(), r.pfc.max(), r.pb.max())
+        tick = max(500, nice_step(pmx - pmn, 6))
+        pad = tick / 5
+        lo = min(-400, math.floor((pmn - pad) / 100) * 100)
+        hi = max(1100, math.ceil((pmx + pad) / 100) * 100)
         self.lo, self.hi = lo, hi
         T = max(r.T, 1)
         cx = lambda t: CX0 + (CX1 - CX0) * t / T  # noqa: E731
@@ -585,7 +634,11 @@ class AnimPage:
         self.cx, self.cy = cx, cy
         self.line([(40, 662), (1560, 662)], RULE, 1)
         self.text(CX0, 680, "POWER DEMAND P(t)", 12.5, bold=True)
-        note = f"{r.name} · {r.T} s, scaled to {self.p['P_peak'] / 1000:g} kW peak, regen clipped at −{self.p['P_regen']:g} W"
+        if r.car:
+            note = (f"{r.name} · {r.T} s, road-load power of the {self.p['mass']:g} kg car at the motor shaft, "
+                    f"regen clipped at −{self.p['P_regen'] / 1000:g} kW (rest: friction brakes)")
+        else:
+            note = f"{r.name} · {r.T} s, scaled to {self.p['P_peak'] / 1000:g} kW peak, regen clipped at −{self.p['P_regen']:g} W"
         self.text(CX0 + 150, 680, note, 11.5, mono=True, fill=INK2)
         f = self.font(11.5, fam=MONO)
         x = CX1
@@ -594,12 +647,16 @@ class AnimPage:
             wdt = f.measure(s) / self.s
             self.line([(x - wdt - 30, 676), (x - wdt - 8, 676)], c, 2.4)
             x -= wdt + 52
-        ticks = sorted(set([0, -self.p["P_regen"]] + list(range(500, int(hi), 500))))
+        ticks = sorted(set([0] + [k * tick for k in range(int(lo // tick), int(hi // tick) + 1)]
+                           + ([] if r.car else [-self.p["P_regen"]])))
+        unit_kw = tick >= 1000
         for v in ticks:
             if not lo <= v <= hi:
                 continue
             self.line([(CX0, cy(v)), (CX1, cy(v))], INK2 if v == 0 else RULE, 1 if v == 0 else .7)
-            self.text(CX0 - 8, cy(v) + 4, f"{v:.0f}".replace("-", "−") + (" W" if v == max(ticks) else ""), 11, "end",
+            lab = f"{v / 1000:g}" if unit_kw else f"{v:.0f}"
+            unit = " kW" if unit_kw else " W"
+            self.text(CX0 - 8, cy(v) + 4, lab.replace("-", "−") + (unit if v == max(ticks) else ""), 11, "end",
                       mono=True, fill=INK2)
         step = 200 if T > 900 else 100 if T > 400 else 50
         for t in range(0, int(T) + 1, step):
@@ -734,6 +791,10 @@ class AnimPage:
             a = getattr(r, k)
             out[k] = a[i] + (a[i + 1] - a[i]) * f
         out["w"] = abs(out["pd"])
+        if r.v is not None:
+            out["v"] = r.v[i] + (r.v[i + 1] - r.v[i]) * f
+        else:
+            out["v"] = 30 * min(abs(out["pd"]) / self.pn, 1)      # CSV power: no speed, show something
         return out
 
     def _tick(self):
@@ -810,19 +871,36 @@ class AnimPage:
             f = min(max(s["soc"] / 100, 0), 1)
             for it, x, y, w, h in self.cells:
                 cv.coords(it, self.X(x), self.Y(y + h * (1 - f)), self.X(x + w), self.Y(y + h))
-        # -- motor
-        self._flow(self.wires["m2"], s["pd"], dt)
-        self.rot_a = (self.rot_a + dt * s["w"] * 0.6) % 360
-        a = self.rot_a
+        # -- car: motor, wheels, road
+        self._flow(self.wires["m2"], s["pbus"], dt)
+        v = s["v"]
+        self.rot_a = (self.rot_a + dt * min(v, 50) * 60) % 360           # rotor, visual speed
         for k, it in enumerate(self.magnets):
-            self._xy(it, self.P(rot([(MX + 40, MY - 15), (MX + 53, MY - 15), (MX + 53, MY + 15), (MX + 40, MY + 15)],
-                                    a + k * 90, MX, MY)))
-        for k, it in enumerate(self.holes):
-            ar = math.radians(a + k * 90 + 45)
-            hx, hy = MX + 28 * math.cos(ar), MY + 28 * math.sin(ar)
-            self._xy(it, (self.X(hx - 6), self.Y(hy - 6), self.X(hx + 6), self.Y(hy + 6)))
-        self._xy(self.key, self.P(rot([(MX - 3, MY - 15), (MX + 3, MY - 15), (MX + 3, MY - 9), (MX - 3, MY - 9)],
-                                      a, MX, MY)))
+            self._xy(it, self.P(rot([(MX + 9, MY - 4), (MX + 14, MY - 4), (MX + 14, MY + 4), (MX + 9, MY + 4)],
+                                    self.rot_a + k * 90, MX, MY)))
+        self.wheel_a = (self.wheel_a + dt * min(v, 50) * 22) % 72
+        for x, spokes in self.wheels:
+            for k, it in enumerate(spokes):
+                ar = math.radians(self.wheel_a + k * 72)
+                self._xy(it, self.P([(x + 5 * math.cos(ar), WY + 5 * math.sin(ar)),
+                                     (x + 21 * math.cos(ar), WY + 21 * math.sin(ar))]))
+        self.road_ph = (self.road_ph + dt * min(v, 50) * 14) % 46
+        for k, it in enumerate(self.road):
+            x0 = 1592 - ((k * 46 + self.road_ph) % (46 * len(self.road)))
+            x1 = x0 - 20
+            if x0 < 1180 or x1 > 1592:
+                self._cfg(it, state="hidden")
+                continue
+            self._xy(it, self.P([(max(x1, 1180), GY + 8), (min(x0, 1592), GY + 8)]))
+            self._cfg(it, state="normal")
+        if self.res.v is not None:
+            rpm_w = v / CAR_R_WHEEL * 60 / (2 * math.pi)
+            self._cfg(self.speed_t, text=f"{v * 3.6:5.1f} km/h")
+            self._cfg(self.speed_s, text=f"wheel {rpm_w:4.0f} rpm · motor {rpm_w * CAR_GEAR:5.0f} rpm"
+                      if self.res.car else "cycle speed (power scaled to 1 kW)")
+        else:
+            self._cfg(self.speed_t, text="")
+            self._cfg(self.speed_s, text="CSV power profile: no speed")
         # chart
         r = self.res
         x = self.cx(t)

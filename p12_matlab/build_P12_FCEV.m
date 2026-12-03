@@ -27,14 +27,19 @@ function build_P12_FCEV(what)
 if nargin < 1, what = 'all'; end
 ws = warning('off', 'all');  cl = onCleanup(@() warning(ws));   % arrangeSystem layout notes
 root = fileparts(mfilename('fullpath'));
-evalin('base', sprintf('run(''%s'')', fullfile(root, 'P12_setup.m')));
+setup = @(sc) evalin('base', sprintf('P12_scenario = ''%s''; run(''%s'')', sc, fullfile(root, 'P12_setup.m')));
+setup('1kW');
 if any(strcmp(what, {'all', 'parts'}))
-    part_fc(root); part_tank(root); part_dcdc(root); part_battery(root); part_motor(root); part_ems(root);
+    part_fc(root); part_tank(root); part_dcdc(root, 'P12_DCDC', 'buck'); part_dcdc(root, 'P12_DCDC_boost', 'boost');
+    part_battery(root); part_motor(root); part_motor_car(root); part_vehicle(root); part_ems(root);
     test_models(root);
+    setup('car');  test_models_car(root);
 end
 if any(strcmp(what, {'all', 'system'}))
-    system_model(root);
+    setup('car');  system_model(root, 'car');
+    setup('1kW');  system_model(root, '1kW');
 end
+setup('car');
 end
 
 
@@ -151,12 +156,13 @@ finish(root, 'H2Tank', m);
 end
 
 
-function part_dcdc(root)
-m = start_sub('P12_DCDC');
+function part_dcdc(root, name, type)
+% type 'buck' (1 kW: 52 V stack -> 36 V bus) or 'boost' (car: ~200-350 V stack -> 650 V bus)
+m = start_sub(name);
 add_block('simulink/Ports & Subsystems/In1', [m '/P_ref'], 'Position', [30 40 60 54]);
-c = [m '/Buck converter'];
+c = [m '/' upper(type(1)) type(2:end) ' converter'];
 add_block([conv_lib() sprintf('Average-Value DC-DC\nConverter')], c, 'Position', [300 60 440 220]);
-set_param(c, 'converter_type', 'ee.enum.converters.dcdctype.buck', ...
+set_param(c, 'converter_type', ['ee.enum.converters.dcdctype.' type], ...
     'control_option', 'ee.enum.converters.controlinput.current', 'efficiency_fixed', '100*P12.dcdc.eta');
 add_block('fl_lib/Electrical/Electrical Sensors/Voltage Sensor', [m '/V in'], 'Position', [150 150 190 210]);
 add_block('fl_lib/Electrical/Electrical Sensors/Voltage Sensor', [m '/V bus'], 'Position', [560 160 600 220]);
@@ -173,12 +179,12 @@ add_block('simulink/Math Operations/Gain', [m '/current reference'], 'Position',
 add_block('simulink/Discontinuities/Saturation', [m '/Vbus >= 1 V'], 'UpperLimit', 'inf', 'LowerLimit', '1', 'Position', [680 250 710 280]);
 add_block('simulink/Discontinuities/Saturation', [m '/Vin >= 1 V'], 'UpperLimit', 'inf', 'LowerLimit', '1', 'Position', [260 250 290 280]);
 s2ps([m '/Iref'], 'A', [260 25 290 45]);
-add_block('simulink/User-Defined Functions/Fcn', [m '/duty cycle'], 'Position', [720 300 820 330], 'Expr', 'u(2)/u(1)');
+add_block('simulink/User-Defined Functions/Fcn', [m '/duty cycle'], 'Position', [720 300 820 330], 'Expr', '(u(2) < u(1))*u(2)/u(1) + (u(2) >= u(1))*(1 - u(1)/u(2))');   % buck or boost duty
 add_block('simulink/Signal Routing/Mux', [m '/mx2'], 'Inputs', '2', 'Position', [700 300 705 330]);
 add_block('simulink/Ports & Subsystems/Out1', [m '/Duty'], 'Position', [880 300 910 314]);
 add_block('simulink/Ports & Subsystems/Out1', [m '/I_out'], 'Position', [880 30 910 44]);
 h = @(b) get_param([m '/' b], 'PortHandles');
-c = h('Buck converter'); vi = h('V in'); vb = h('V bus'); io = h('I out');
+c = h([upper(type(1)) type(2:end) ' converter']); vi = h('V in'); vb = h('V bus'); io = h('I out');
 P(m, h('Iref').RConn(1), c.LConn(1));
 P(m, h('in+').RConn(1), c.LConn(2)); P(m, h('in-').RConn(1), c.LConn(3));
 P(m, c.RConn(1), io.LConn(1)); P(m, io.RConn(2), h('out+').RConn(1)); P(m, c.RConn(2), h('out-').RConn(1));
@@ -189,8 +195,8 @@ L(m, 'Vbus/1', 'Vbus >= 1 V/1'); L(m, 'Vin/1', 'Vin >= 1 V/1');
 L(m, 'P_ref/1', 'current reference/1'); L(m, 'current reference/1', 'Iref/1');
 L(m, 'Vin >= 1 V/1', 'mx2/1'); L(m, 'Vbus >= 1 V/1', 'mx2/2'); L(m, 'mx2/1', 'duty cycle/1'); L(m, 'duty cycle/1', 'Duty/1');
 L(m, 'Iout/1', 'I_out/1');
-note(m, ['Library Average-Value DC-DC Converter (buck, current controlled): delivers eta*P_ref from the fuel cell ' ...
-         'to the 36 V bus. Parameters: DCDC_init.m']);
+note(m, ['Library Average-Value DC-DC Converter (' type ', current controlled): delivers eta*P_ref from the fuel cell ' ...
+         'to the DC bus. Parameters: DCDC_init.m (car: Car_init.m)']);
 finish(root, 'DC-DC', m);
 end
 
@@ -306,6 +312,141 @@ finish(root, 'EMS', m);
 end
 
 
+function part_motor_car(root)
+% Car: the same library Motor & Drive block, now on a real shaft (no speed source).
+m = start_sub('P12_Motor_car');
+add_block('simulink/Ports & Subsystems/In1', [m '/T_cmd'], 'Position', [30 80 60 94]);
+s2ps([m '/Tr'], 'N*m', [210 77 240 97]);
+mo = [m '/Motor & Drive'];
+add_block('ee_lib/Electromechanical/Motor & Drive (System Level)', mo, 'Position', [300 60 420 200]);
+wmax = '1.1*P12.veh.v_max/P12.veh.r_wheel*P12.veh.gear';
+set_param(mo, 'torque_speed_param', 'ee.enum.electromech.envelope.torque_power', ...
+    'torque_max', 'P12.mot.T_max', 'power_max', 'P12.mot.P_peak', 'losses_param', '3', ...
+    'w_eff_vec', ['[-1 -0.5 0 0.5 1]*' wmax], 'w_eff_vec_unit', 'rad/s', 'T_eff_vec', '[0 1 2 3]/3*P12.mot.T_max', ...
+    'efficiency_mat', '100*P12.mot.eta_inv*P12.veh.eta_gear*ones(5, 4)', 'J', '0.05', 'speed0', '0');
+add_block('fl_lib/Mechanical/Rotational Elements/Mechanical Rotational Reference', [m '/Mech ref'], 'Position', [560 340 600 380]);
+add_block('fl_lib/Electrical/Electrical Sensors/Current Sensor', [m '/Current Sensor'], 'Position', [520 40 560 80]);
+add_block('fl_lib/Electrical/Electrical Sensors/Voltage Sensor', [m '/Voltage Sensor'], 'Position', [600 100 640 160]);
+% auxiliaries (pumps, fans, 12 V): constant current load P_aux / Vbus
+add_block('fl_lib/Electrical/Electrical Sources/Controlled Current Source', [m '/Auxiliaries'], 'Position', [680 180 720 240]);
+add_block('fl_lib/Physical Signals/Sources/PS Constant', [m '/I_aux'], 'constant', 'P12.mot.P_aux/P12.dcdc.Vbus', ...
+    'constant_unit', 'A', 'Position', [600 260 640 290]);
+cport([m '/+'], 1, 'Right', [800 50 830 70]);
+cport([m '/-'], 2, 'Right', [800 200 830 220]);
+cport([m '/shaft'], 3, 'Right', [800 300 830 320]);
+ps2s([m '/I'], 'A', [640 20 670 40]); ps2s([m '/V'], 'V', [700 140 730 160]); ps2s([m '/w'], 'rad/s', [300 260 330 280]);
+add_block('simulink/Math Operations/Product', [m '/P = V*I'], 'Position', [780 380 810 420]);
+outs = {'P_bus', 'I_bus', 'w_motor'};
+for k = 1:numel(outs)
+    add_block('simulink/Ports & Subsystems/Out1', [m '/' outs{k}], 'Position', [900 340+50*k 930 354+50*k]);
+end
+h = @(x) get_param([m '/' x], 'PortHandles');
+mm = h('Motor & Drive'); is = h('Current Sensor'); vs = h('Voltage Sensor'); ax = h('Auxiliaries');
+L(m, 'T_cmd/1', 'Tr/1');
+P(m, h('Tr').RConn(1), mm.LConn(2));
+P(m, mm.LConn(3), h('shaft').RConn(1)); P(m, mm.RConn(3), h('Mech ref').LConn(1));
+P(m, mm.RConn(2), h('w').LConn(1));
+P(m, h('+').RConn(1), is.LConn(1)); P(m, is.RConn(2), mm.LConn(1)); P(m, mm.RConn(1), h('-').RConn(1));
+P(m, is.RConn(2), ax.RConn(2)); P(m, ax.LConn(1), h('-').RConn(1)); P(m, h('I_aux').RConn(1), ax.RConn(1));
+P(m, vs.LConn(1), h('+').RConn(1)); P(m, vs.RConn(2), h('-').RConn(1));
+P(m, is.RConn(1), h('I').LConn(1)); P(m, vs.RConn(1), h('V').LConn(1));
+L(m, 'I/1', 'P = V*I/1'); L(m, 'V/1', 'P = V*I/2'); L(m, 'P = V*I/1', 'P_bus/1'); L(m, 'I/1', 'I_bus/1'); L(m, 'w/1', 'w_motor/1');
+note(m, ['Car: library Motor & Drive (System Level) on the drive shaft (torque command from the driver), ' ...
+         'efficiency eta_inv*eta_gear, plus the auxiliary load P_aux. Parameters: Car_init.m']);
+finish(root, 'Motor', m);
+end
+
+
+function part_vehicle(root)
+% Car: driver (speed controller) + reduction gear + wheel + body with road load and friction brakes.
+m = start_sub('P12_Vehicle');
+add_block('simulink/Ports & Subsystems/In1', [m '/v_ref'], 'Position', [30 60 60 74]);
+add_block('simulink/Ports & Subsystems/In1', [m '/w_motor'], 'Position', [30 200 60 214]);
+add_block('simulink/Continuous/Derivative', [m '/a_ref'], 'Position', [100 100 140 130]);
+add_block('simulink/Math Operations/Sum', [m '/speed error'], 'Inputs', '+-', 'Position', [100 30 120 50]);
+add_block('simulink/Continuous/PID Controller', [m '/Driver PI'], 'Controller', 'PI', ...
+    'P', '2*P12.veh.mass', 'I', '0.2*P12.veh.mass', 'Position', [160 25 220 55]);
+fcn([m '/Driver: force + torque split'], [300 40 480 220], { ...
+    'function [T_cmd, F_brake] = drive(v_ref, a_ref, F_pi, w, v, P12)'
+    '% Force needed = road load at v_ref + m*a_ref (feed-forward) + PI correction.'
+    '% The motor gives what it can (torque, power and regen limits); the rest of'
+    '% the braking force goes to the friction brakes.'
+    'c = P12.veh;  g = 9.81;'
+    'F = c.mass*a_ref + c.c_rr*c.mass*g*tanh(v_ref/0.1) + 0.5*c.rho*c.CdA*v_ref^2 + F_pi;'
+    'T = F*c.r_wheel/c.gear;                               % motor torque wanted'
+    'wm = max(abs(w), 10);'
+    'T_up = min(P12.mot.T_max, P12.mot.P_peak/wm);'
+    'T_dn = min(P12.mot.T_max, P12.mot.P_regen/wm) * min(max(v, 0), 1);   % no regen at standstill'
+    'T_cmd = min(max(T, -T_dn), T_up);'
+    'F_brake = min(F - T_cmd*c.gear/c.r_wheel, 0);          % < 0: friction brakes'
+    'if v_ref < 0.05 && v < 0.3, T_cmd = 0; F_brake = -c.mass; end   % hold the car at a stop'});
+cport([m '/shaft'], 1, 'Left', [30 300 60 320]);
+add_block('fl_lib/Mechanical/Mechanisms/Gear Box', [m '/Reduction gear'], 'ratio', 'P12.veh.gear', 'Position', [120 290 200 330]);
+add_block('fl_lib/Mechanical/Mechanisms/Wheel and Axle', [m '/Wheel'], 'R', 'P12.veh.r_wheel', 'Position', [260 290 340 330]);
+add_block('fl_lib/Mechanical/Translational Elements/Mass', [m '/Car body'], 'mass', 'P12.veh.mass', 'Position', [420 260 460 300]);
+add_block('fl_lib/Mechanical/Mechanical Sensors/Ideal Translational Motion Sensor', [m '/Speed sensor'], 'Position', [420 340 480 400]);
+add_block('fl_lib/Mechanical/Mechanical Sources/Ideal Force Source', [m '/Road load + brakes'], 'Position', [540 280 600 340]);
+add_block('fl_lib/Mechanical/Translational Elements/Mechanical Translational Reference', [m '/Ground'], 'Position', [560 420 600 460]);
+ps2s([m '/speed'], 'm/s', [520 360 550 380]);
+% 20 ms lag on the measured speeds (sensor): breaks the loop speed -> driver -> force -> speed
+add_block('simulink/Continuous/Transfer Fcn', [m '/speed memory'], 'Denominator', '[0.02 1]', 'Position', [570 360 610 390]);
+add_block('simulink/Continuous/Transfer Fcn', [m '/w memory'], 'Denominator', '[0.02 1]', 'Position', [100 195 140 220]);
+add_block('simulink/User-Defined Functions/Fcn', [m '/resistance'], 'Position', [600 460 800 490], ...
+    'Expr', '-(P12.veh.c_rr*P12.veh.mass*9.81*tanh(u(1)/0.1) + 0.5*P12.veh.rho*P12.veh.CdA*u(1)*abs(u(1))) + u(2)*tanh(u(1)/0.2)');
+add_block('simulink/Signal Routing/Mux', [m '/vF'], 'Inputs', '2', 'Position', [570 460 575 490]);
+s2ps([m '/F'], 'N', [830 465 860 485]);
+outs = {'T_cmd', 'v', 'F_brake'};
+for k = 1:numel(outs)
+    add_block('simulink/Ports & Subsystems/Out1', [m '/' outs{k}], 'Position', [900 30+60*k 930 44+60*k]);
+end
+h = @(x) get_param([m '/' x], 'PortHandles');
+L(m, 'speed/1', 'speed memory/1');
+L(m, 'v_ref/1', 'speed error/1'); L(m, 'speed memory/1', 'speed error/2'); L(m, 'speed error/1', 'Driver PI/1');
+L(m, 'v_ref/1', 'a_ref/1');
+L(m, 'v_ref/1', 'Driver: force + torque split/1'); L(m, 'a_ref/1', 'Driver: force + torque split/2');
+L(m, 'Driver PI/1', 'Driver: force + torque split/3'); L(m, 'w_motor/1', 'w memory/1'); L(m, 'w memory/1', 'Driver: force + torque split/4');
+L(m, 'speed memory/1', 'Driver: force + torque split/5');
+L(m, 'Driver: force + torque split/1', 'T_cmd/1'); L(m, 'Driver: force + torque split/2', 'F_brake/1');
+L(m, 'speed/1', 'v/1');
+P(m, h('shaft').RConn(1), h('Reduction gear').LConn(1)); P(m, h('Reduction gear').RConn(1), h('Wheel').LConn(1));
+P(m, h('Wheel').RConn(1), h('Car body').LConn(1)); P(m, h('Wheel').RConn(1), h('Speed sensor').LConn(1));
+P(m, h('Speed sensor').RConn(1), h('Ground').LConn(1)); P(m, h('Speed sensor').RConn(2), h('speed').LConn(1));
+P(m, h('Road load + brakes').LConn(1), h('Wheel').RConn(1)); P(m, h('Road load + brakes').RConn(2), h('Ground').LConn(1));
+L(m, 'speed memory/1', 'vF/1'); L(m, 'Driver: force + torque split/2', 'vF/2'); L(m, 'vF/1', 'resistance/1'); L(m, 'resistance/1', 'F/1');
+P(m, h('F').RConn(1), h('Road load + brakes').RConn(1));
+note(m, ['Car (Mirai class): driver = speed PI + feed-forward, torque split motor / friction brakes; ' ...
+         'reduction gear, wheel, body mass, rolling resistance + aerodynamic drag. Parameters: Car_init.m (veh)']);
+finish(root, 'Vehicle', m);
+end
+
+
+function test_models_car(root)
+% Car driven over the cycle on an ideal 650 V bus: speed tracking and bus power
+m = start_model('P12_Vehicle_test', 'P12_T', true, 'car');
+add_block('simulink/Sources/From Workspace', [m '/Drive cycle'], 'VariableName', 'P12_speed_ts', ...
+    'Interpolate', 'on', 'OutputAfterFinalValue', 'Holding final value', 'Position', [40 90 120 120]);
+ref(m, 'P12_Vehicle', 'Vehicle', [200 70 320 230]);
+ref(m, 'P12_Motor_car', 'Motor', [420 70 540 230]);
+vsrc(m, 'Bus', 'P12.dcdc.Vbus', [640 100 680 140]);
+gnd(m, [650 280]);
+h = @(b) get_param([m '/' b], 'PortHandles');
+L(m, 'Drive cycle/1', 'Vehicle/1'); L(m, 'Motor/3', 'Vehicle/2'); L(m, 'Vehicle/1', 'Motor/1');
+P(m, h('Motor').RConn(1), h('Bus').LConn(1)); P(m, h('Motor').RConn(2), h('Bus').RConn(1));
+P(m, h('Motor').RConn(3), h('Vehicle').LConn(1));
+P(m, h('Bus').RConn(1), h('Ref').LConn(1)); P(m, h('Solver').RConn(1), h('Ref').LConn(1));
+lg = {'v_ref', 'Drive cycle/1'; 'v', 'Vehicle/2'; 'T_cmd', 'Vehicle/1'; 'F_brake', 'Vehicle/3'; 'P_bus', 'Motor/1'; 'w_motor', 'Motor/3'};
+for k = 1:size(lg, 1)
+    add_block('simulink/Sinks/To Workspace', [m '/log ' lg{k, 1}], 'VariableName', lg{k, 1}, 'SaveFormat', 'Array', ...
+        'SampleTime', '[1 0.5]', 'Position', [760 40+40*k 840 58+40*k]);
+    L(m, lg{k, 2}, ['log ' lg{k, 1} '/1']);
+end
+add_block('simulink/Sinks/Scope', [m '/Scope'], 'NumInputPorts', '2', 'Position', [760 340 810 400]);
+add_block('simulink/Signal Routing/Mux', [m '/mx'], 'Inputs', '2', 'Position', [720 330 725 370]);
+L(m, 'Drive cycle/1', 'mx/1'); L(m, 'Vehicle/2', 'mx/2'); L(m, 'mx/1', 'Scope/1'); L(m, 'Motor/1', 'Scope/2');
+finish(root, 'Vehicle', m);
+end
+
+
 % ===================================================================== test models
 function test_models(root)
 % FC on the 2.5 Ohm test load (same test as FC.slx): expect ~52.1 V, 20.8 A
@@ -388,19 +529,34 @@ end
 
 
 % ===================================================================== system
-function system_model(root)
+function system_model(root, scen)
+car = strcmp(scen, 'car');
 % Layout after the FCEV reference application: inputs on the left, controller on
 % top, the electric plant (Simscape network) in the middle, logging on the right.
 % Signals go through Goto/From tags so the plant wiring stays readable.
-m = start_model('P12_FCEV', 'P12_T');
-area(m, 'Power profile', [20 50 230 200]);
+Vbus = evalin('base', 'P12.dcdc.Vbus');
+if car, name = 'P12_FCEV'; else, name = 'P12_FCEV_1kW'; end
+m = start_model(name, 'P12_T', true, scen);
+if car
+    area(m, 'Drive cycle (speed) + power reference', [20 50 230 200]);
+else
+    area(m, 'Power profile', [20 50 230 200]);
+end
 area(m, 'Controllers', [260 50 620 200]);
-area(m, 'Electric plant (Simscape network: H2 tank | FC side | 36 V DC bus | battery side)', [20 230 1000 860]);
-area(m, 'Logging and visualization', [1030 50 1330 1060]);
+if car, ttl = sprintf('Electric plant + car (H2 tank | FC side | %g V DC bus | battery | motor -> gear -> wheel -> body)', Vbus);
+else, ttl = sprintf('Electric plant (Simscape network: H2 tank | FC side | %g V DC bus | battery side)', Vbus); end
+area(m, ttl, [20 230 1000 860]);
+area(m, 'Logging and visualization', [1030 50 1330 1300 + 300 * car]);
 
 add_block('simulink/Sources/From Workspace', [m '/Power Profile'], 'VariableName', 'P12_profile_ts', ...
     'Interpolate', 'off', 'OutputAfterFinalValue', 'Holding final value', 'Position', [50 110 150 140]);
 goto(m, 'P_dem', [170 115 210 135]); L(m, 'Power Profile/1', 'Goto P_dem/1');
+if car
+    set_param([m '/Power Profile'], 'Position', [50 150 150 180]);
+    add_block('simulink/Sources/From Workspace', [m '/Drive Cycle'], 'VariableName', 'P12_speed_ts', ...
+        'Interpolate', 'on', 'OutputAfterFinalValue', 'Holding final value', 'Position', [50 80 150 110]);
+    goto(m, 'v_ref', [170 85 210 105]); L(m, 'Drive Cycle/1', 'Goto v_ref/1');
+end
 
 ref(m, 'P12_EMS', 'EMS (controller)', [400 90 520 170]);
 from(m, 'P_bus', [280 100 320 120]); from(m, 'SOC', [300 140 340 160]);
@@ -414,11 +570,22 @@ ref(m, 'P12_FC', 'Fuel Cell', [40 300 150 500]);
 ref(m, 'P12_H2Tank', 'H2 Tank', [60 640 170 760]);
 xy = get_param(get_param([m '/H2 Tank'], 'PortHandles').Inport(1), 'Position');
 from(m, 'H2_gps', [xy(1) - 60 xy(2) - 9 xy(1) - 10 xy(2) + 9]); L(m, 'From H2_gps/1', 'H2 Tank/1');
-ref(m, 'P12_DCDC', 'DC-DC (FC)', [330 310 470 450]);
+if car, ref(m, 'P12_DCDC_boost', 'DC-DC (FC)', [330 310 470 450]);
+else, ref(m, 'P12_DCDC', 'DC-DC (FC)', [330 310 470 450]); end
 ref(m, 'P12_Battery', 'Battery', [620 470 740 600]);
-ref(m, 'P12_Motor', 'Motor', [800 300 900 420]);
+if car
+    ref(m, 'P12_Motor_car', 'Motor', [800 300 900 420]);
+    ref(m, 'P12_Vehicle', 'Vehicle', [780 560 900 680]);
+    from(m, 'T_cmd', [740 330 780 350]); L(m, 'From T_cmd/1', 'Motor/1');
+    xy = get_param(get_param([m '/Vehicle'], 'PortHandles').Inport(1), 'Position');
+    from(m, 'v_ref', [xy(1) - 60 xy(2) - 9 xy(1) - 10 xy(2) + 9]); L(m, 'From v_ref/1', 'Vehicle/1');
+    xy = get_param(get_param([m '/Vehicle'], 'PortHandles').Inport(2), 'Position');
+    from(m, 'w_motor', [xy(1) - 60 xy(2) - 9 xy(1) - 10 xy(2) + 9]); L(m, 'From w_motor/1', 'Vehicle/2');
+else
+    ref(m, 'P12_Motor', 'Motor', [800 300 900 420]);
+end
 from(m, 'P_fc', [260 320 300 340]); L(m, 'From P_fc/1', 'DC-DC (FC)/1');
-from(m, 'P_dem', [740 330 780 350]); L(m, 'From P_dem/1', 'Motor/1');
+if ~car, from(m, 'P_dem', [740 330 780 350]); L(m, 'From P_dem/1', 'Motor/1'); end
 add_block('fl_lib/Electrical/Electrical Elements/Electrical Reference', [m '/Ref FC side'], 'Position', [250 560 270 580]);
 add_block('fl_lib/Electrical/Electrical Elements/Electrical Reference', [m '/Ref'], 'Position', [560 780 580 800]);
 set_param([m '/Solver'], 'Position', [480 780 520 810]);   % added by start_model
@@ -428,6 +595,13 @@ add_line(m, f.RConn(1), d.LConn(1), 'autorouting', 'smart'); add_line(m, f.RConn
 add_line(m, f.RConn(2), h('Ref FC side').LConn(1), 'autorouting', 'smart');
 add_line(m, d.RConn(1), mo.RConn(1), 'autorouting', 'smart'); add_line(m, d.RConn(2), mo.RConn(2), 'autorouting', 'smart');
 add_line(m, b.RConn(1), d.RConn(1), 'autorouting', 'smart'); add_line(m, b.RConn(2), d.RConn(2), 'autorouting', 'smart');
+if car, add_line(m, mo.RConn(3), h('Vehicle').LConn(1), 'autorouting', 'smart'); end   % drive shaft
+% DC-link capacitor: gives the bus voltage a state, so the two converters (FC side: current controlled,
+% battery side: voltage source) start from a consistent bus voltage
+add_block('fl_lib/Electrical/Electrical Elements/Capacitor', [m '/DC link'], 'c', '1e-3', 'Position', [560 330 600 390]);
+set_param([m '/DC link'], 'vc_specify', 'on', 'vc', 'P12.dcdc.Vbus', 'vc_unit', 'V', 'vc_priority', 'High');
+cl = h('DC link');
+add_line(m, cl.LConn(1), b.RConn(1), 'autorouting', 'smart'); add_line(m, cl.RConn(1), b.RConn(2), 'autorouting', 'smart');
 add_line(m, h('Ref').LConn(1), d.RConn(2), 'autorouting', 'smart'); add_line(m, h('Solver').RConn(1), d.RConn(1), 'autorouting', 'smart');
 % outputs of the parts -> tags
 tags = {'Fuel Cell', {'I_fc', 'V_fc', 'H2_gps', 'H2_nlpm', 'P_heat'}, [220 300];
@@ -435,6 +609,10 @@ tags = {'Fuel Cell', {'I_fc', 'V_fc', 'H2_gps', 'H2_nlpm', 'P_heat'}, [220 300];
         'DC-DC (FC)', {'D', 'I_dc'}, [490 320];
         'Battery', {'SOC', 'I_batt', 'V_batt', 'P_batt'}, [720 480];
         'Motor', {'P_bus', 'I_bus'}, [960 310]};
+if car
+    tags(end, :) = {'Motor', {'P_bus', 'I_bus', 'w_motor'}, [960 310]};
+    tags(end + 1, :) = {'Vehicle', {'T_cmd', 'v', 'F_brake'}, [960 560]};
+end
 for r = 1:size(tags, 1)
     for k = 1:numel(tags{r, 2})
         pp = get_param([m '/' tags{r, 1}], 'PortHandles');
@@ -447,6 +625,7 @@ end
 % logging: names as in P12_sim_script, sampled at k + 0.5 s
 lg = {'P_dem','P_bus','I_bus','P_fc','I_fc','V_fc','H2_gps','H2_nlpm','P_heat','H2_used','p_tank','m_H2','tank_pct', ...
       'D','I_dc','SOC','I_batt','V_batt','P_batt'};
+if car, lg = [lg, {'v_ref', 'v', 'T_cmd', 'F_brake', 'w_motor'}]; end
 for k = 1:numel(lg)
     y = 80 + 34 * (k - 1);
     add_block('simulink/Signal Routing/From', [m '/Log from ' lg{k}], 'GotoTag', lg{k}, 'ShowName', 'off', ...
@@ -457,10 +636,13 @@ for k = 1:numel(lg)
         get_param([m '/log ' lg{k}], 'PortHandles').Inport(1));
 end
 % scope: powers, SOC, currents, hydrogen
-add_block('simulink/Sinks/Scope', [m '/Visualization'], 'NumInputPorts', '4', 'Position', [1240 760 1300 1040]);
 grp = {{'P_dem', 'P_fc', 'P_batt'}, {'SOC'}, {'I_fc', 'I_batt', 'I_bus'}, {'p_tank'}};
-for g = 1:4
-    y0 = 760 + 72 * (g - 1);
+if car, grp = [{{'v_ref', 'v'}}, grp]; end
+y_end = 80 + 34 * numel(lg) + 20;
+add_block('simulink/Sinks/Scope', [m '/Visualization'], 'NumInputPorts', num2str(numel(grp)), ...
+    'Position', [1240 y_end 1300 y_end + 72 * numel(grp)]);
+for g = 1:numel(grp)
+    y0 = y_end + 72 * (g - 1);
     n = numel(grp{g});
     if n > 1
         mx = sprintf('%s/Mux %d', m, g);
@@ -481,8 +663,8 @@ for g = 1:4
     end
 end
 add_block('built-in/Note', [m '/About'], 'Position', [20 15], 'Text', ...
-    ['P12 fuel cell + battery hybrid power system built from Simscape library blocks. Layout after the MathWorks ' ...
-     'FCEV reference application, without the vehicle model. Each block is a file in its part folder; run with run_P12(''mode'',''simscape'').']);
+    ['P12 fuel cell + battery hybrid power system (' scen ' scenario) built from Simscape library blocks. ' ...
+     'Layout after the MathWorks FCEV reference application. Each block is a file in its part folder; run with run_P12(''mode'',''simscape'', ''scenario'', ''' scen ''').']);
 save_system(m, fullfile(root, [m '.slx']));
 close_system(m, 0);
 fprintf('  saved %s\n', [m '.slx']);
@@ -510,12 +692,13 @@ new_system(name, 'Subsystem');
 m = name;
 end
 
-function m = start_model(name, stop, physical)
+function m = start_model(name, stop, physical, scen)
 if nargin < 3, physical = true; end
+if nargin < 4, scen = '1kW'; end
 if bdIsLoaded(name), close_system(name, 0); end
 new_system(name);
 m = name;
-set_param(m, 'StopTime', stop, 'InitFcn', 'P12_setup', 'ReturnWorkspaceOutputs', 'on');
+set_param(m, 'StopTime', stop, 'InitFcn', sprintf('P12_scenario = ''%s''; P12_setup', scen), 'ReturnWorkspaceOutputs', 'on');
 if physical
     set_param(m, 'SolverType', 'Variable-step', 'Solver', 'daessc', 'MaxStep', '0.5');
     add_block('nesl_utility/Solver Configuration', [m '/Solver'], 'Position', [40 300 80 330]);

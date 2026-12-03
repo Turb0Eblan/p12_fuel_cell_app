@@ -1,6 +1,7 @@
 function out = run_P12(varargin)
 %RUN_P12  Runs the P12 power-system simulation and shows the results.
-%   run_P12                         FTP-75, Simulink model, plots, summary, saves to _exchange
+%   run_P12                         car scenario, FTP-75, Simulink model, plots, summary, saves to _exchange
+%   run_P12('scenario', '1kW')      the 1 kW lab system (team values); 'car' = Mirai-class car (Car_init.m)
 %   run_P12('cycle', 'US06')        another cycle: 'FTP-75' 'UDDS' 'HWFET' 'US06' or a .mat/.csv
 %   run_P12('mode', 'simscape')     physical system P12_FCEV.slx (Simscape blocks per part)
 %   run_P12('mode', 'script')       plain MATLAB only (no Simulink)
@@ -15,11 +16,12 @@ function out = run_P12(varargin)
 %   runs it, and checks it against the plain MATLAB run of the same part
 %   functions (P12_sim_script). Parameters: each part's *_init.m file.
 
-opt = struct('cycle', '', 'mode', 'simulink', 'plot', true, 'save', true, 'rebuild', false);
+opt = struct('scenario', 'car', 'cycle', '', 'mode', 'simulink', 'plot', true, 'save', true, 'rebuild', false);
 for k = 1:2:numel(varargin), opt.(lower(varargin{k})) = varargin{k + 1}; end
 
 root = fileparts(mfilename('fullpath'));
 assignin('base', 'P12_cycle', opt.cycle);
+assignin('base', 'P12_scenario', opt.scenario);
 evalin('base', 'run(''P12_setup.m'')');   % paths, P12, P12_profile_ts, P12_T in the base workspace
 addpath(root);
 P = evalin('base', 'P12_all');
@@ -48,6 +50,7 @@ if strcmpi(opt.mode, 'simulink')
     fprintf('Simulink vs plain MATLAB: max difference %.3g (should be ~0)\n', dev);
 elseif strcmpi(opt.mode, 'simscape')
     mdl = 'P12_FCEV';
+    if strcmpi(opt.scenario, '1kW'), mdl = 'P12_FCEV_1kW'; end
     if opt.rebuild || ~isfile(fullfile(root, [mdl '.slx']))
         build_P12_FCEV();
     end
@@ -59,7 +62,7 @@ elseif strcmpi(opt.mode, 'simscape')
     for f = {'P_dem','P_bus','I_bus','P_fc','I_fc','V_fc','H2_gps','H2_nlpm','D','I_dc','SOC','I_batt','V_batt','P_batt'}
         v = so.get(f{1});  out.(f{1}) = v(1:n);
     end
-    for f = {'P_heat', 'p_tank', 'm_H2', 'tank_pct'}          % library-block extras
+    for f = {'P_heat', 'p_tank', 'm_H2', 'tank_pct', 'v_ref', 'v', 'T_cmd', 'F_brake', 'w_motor'}   % extras
         if any(strcmp(so.who, f{1})), v = so.get(f{1}); out.(f{1}) = v(1:n); end
     end
     out.H2_used = cumsum(out.H2_gps) * P.dt;
@@ -70,6 +73,10 @@ elseif strcmpi(opt.mode, 'simscape')
     h2s = sum(out.H2_gps);  h2r = sum(ref.H2_gps(1:n));
     fprintf('Simscape vs plain MATLAB: H2 %.3f g vs %.3f g (%.1f %%), SOC end %.2f vs %.2f %%, max |dSOC| %.2f %%\n', ...
         h2s, h2r, (h2s / h2r - 1) * 100, out.SOC(end), ref.SOC(n), max(abs(out.SOC - ref.SOC(1:n))));
+    if isfield(out, 'v')
+        fprintf('Car: speed error max %.2f m/s (rms %.2f), friction brakes %.0f Wh\n', max(abs(out.v - out.v_ref)), ...
+            rms(out.v - out.v_ref), -sum(out.F_brake .* out.v) / 3600);
+    end
     if isfield(out, 'p_tank')
         fprintf('H2 tank (Simscape Gas): %.1f -> %.1f bar, %.1f g left; FC heat to remove: max %.0f W\n', ...
             out.p_tank(1), out.p_tank(end), out.m_H2(end), max(out.P_heat));

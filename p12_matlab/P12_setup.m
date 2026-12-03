@@ -7,8 +7,8 @@
 p12_root__ = fileparts(mfilename('fullpath'));
 addpath(p12_root__, fullfile(p12_root__, 'FC'), fullfile(p12_root__, 'Battery'), ...
         fullfile(p12_root__, 'DC-DC'), fullfile(p12_root__, 'Motor'), ...
-        fullfile(p12_root__, 'EMS'), fullfile(p12_root__, 'Profile'), fullfile(p12_root__, 'H2Tank'), fullfile(p12_root__, 'Car'));
-if ~exist('P12_scenario', 'var') || isempty(P12_scenario), P12_scenario = '1kW'; end
+        fullfile(p12_root__, 'EMS'), fullfile(p12_root__, 'Profile'), fullfile(p12_root__, 'H2Tank'), fullfile(p12_root__, 'Car'), fullfile(p12_root__, 'Vehicle'));
+if ~exist('P12_scenario', 'var') || isempty(P12_scenario), P12_scenario = 'car'; end
 P12_all = P12_params(P12_scenario);
 if ~exist('P12_cycle', 'var') || isempty(P12_cycle), P12_cycle = P12_all.prof.cycle; end
 [P12_t__, P12_Pdem__, P12_v__, P12_name] = P12_profile(P12_all, P12_cycle);

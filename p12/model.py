@@ -25,7 +25,7 @@ def run(prm, cycle, csv_power=None, csv_name=""):
     d = prm.derived()
     if csv_power is not None:
         v = None
-        pd = cycles.scale(csv_power, prm)
+        pd = cycles.scale(csv_power, prm, wheel=False)
         name = "CSV: " + csv_name
     else:
         v = cycles.speed(cycle)
@@ -51,7 +51,7 @@ def run(prm, cycle, csv_power=None, csv_name=""):
         pb_req = pbus - pdc
         # battery limits: current and SOC window
         p_dis_max = 0.0 if soc <= prm["SOC_min"] else (E0 - d["I_batt_max"] * R) * d["I_batt_max"]
-        p_chg_max = 0.0 if soc >= prm["SOC_max"] else (E0 + d["I_batt_max"] * R) * d["I_batt_max"]
+        p_chg_max = 0.0 if soc >= prm["SOC_max"] else (E0 + d["I_batt_chg"] * R) * d["I_batt_chg"]
         pb = min(max(pb_req, -p_chg_max), p_dis_max)
         disc = max(E0 * E0 - 4 * R * pb, 0.0)
         ib = (E0 - disc ** 0.5) / (2 * R)
@@ -75,6 +75,8 @@ def run(prm, cycle, csv_power=None, csv_name=""):
     r.name, r.cycle, r.n, r.T = name, cycle, n, n - 1
     r.t = np.arange(n, dtype=float)
     r.v = v
+    r.car = prm.is_car
+    r.scenario = prm.scenario
     r.pd = pd
     for k in keys:
         setattr(r, k, o[k])
@@ -145,7 +147,8 @@ def _summarise(prm, d, r):
         s.append(step("Cycle distance (EPA schedule)", "sum(v * dt)", dist, "km"))
         s.append(step("Top speed", "", float(r.v.max()) * 3.6, "km/h"))
         S["Distance km"] = dist
-    s.append(step("Peak traction demand", "scaled to P_peak", float(r.pd.max()), "W"))
+    s.append(step("Peak traction demand", "road load / eta_gear (car)" if r.car else "scaled to P_peak",
+                  float(r.pd.max()), "W"))
     s.append(step("Peak regenerative power", "clipped at -P_regen", float(r.pd.min()), "W"))
     E_tr, E_rg = _wh(pos(r.pd)), _wh(neg(r.pd))
     s.append(step("Traction energy at the shaft", "sum(P+ * dt)", E_tr, "Wh"))
@@ -183,7 +186,7 @@ def _summarise(prm, d, r):
     S["H2 tank left %"] = left
     if r.v is not None:
         s.append(step("Hydrogen per 100 km of cycle", "m / distance * 100", h2 / S["Distance km"] * 100, "g/100 km",
-                      note="for the scaled 1 kW profile, not a real car"))
+                      note="" if r.car else "for the scaled 1 kW profile, not a real car"))
         s.append(step("Range on one tank", "m_tank / m * distance", prm["m_tank"] / h2 * S["Distance km"]
                       if h2 > 0 else 0.0, "km"))
 
@@ -192,13 +195,19 @@ def _summarise(prm, d, r):
     s.append(step("Peak discharge current", "I = (E0 - sqrt(E0^2 - 4 R P)) / (2 R)", ib_max, "A",
                   "ok" if ib_max <= d["I_batt_max"] + 1e-6 else "> limit", f"limit {d['I_batt_max']:g} A"))
     s.append(step("Peak charge current", "", -ib_min, "A",
-                  "ok" if -ib_min <= d["I_batt_max"] + 1e-6 else "> limit"))
+                  "ok" if -ib_min <= d["I_batt_chg"] + 1e-6 else "> limit", f"limit {d['I_batt_chg']:g} A"))
     s.append(step("Lowest terminal voltage", "V = E0 - I * R_pack", float(r.vb.min()), "V"))
     s.append(step("SOC range", "SOC = SOC0 - sum(I dt) / Q", f"{r.soc.min():.1f}-{r.soc.max():.1f}", "%"))
     soc_end = float(r.soc[-1] - r.ib[-1] / (d["Q_pack"] * 3600) * 100)
     s.append(step("SOC at the end", "", soc_end, "%"))
     s.append(step("Battery discharge energy", "sum(P_batt+ * dt)", _wh(pos(r.pb)), "Wh"))
     s.append(step("Battery charge energy", "sum(P_batt- * dt)", -_wh(neg(r.pb)), "Wh"))
+    s.append(step("Battery energy actually cycled", "max - min of the stored energy", float(
+        (r.soc.max() - r.soc.min()) / 100 * d["E_pack"]), "Wh",
+        note=f"pack {d['E_pack'] / 1000:.1f} kWh: the size is set by power, not by energy" if r.car else ""))
+    dI = np.abs(np.diff(r.ifc))
+    s.append(step("Fuel cell current: largest change per second", "max |I(t+1) - I(t)|", float(dI.max()) if len(dI)
+                  else 0.0, "A/s", note="kept small on purpose (stack ageing): the battery takes the peaks"))
 
     s.append(header("6. DC bus"))
     s.append(step("Peak DC/DC output current", "I = eta * P_FC / V_bus", float(r.pdc.max() / prm["V_bus"]), "A"))

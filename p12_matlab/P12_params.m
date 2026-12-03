@@ -23,16 +23,15 @@ mot = load_init(fullfile(root, 'Motor', 'Motor_init.m'));
 ems = load_init(fullfile(root, 'EMS', 'EMS_init.m'));
 prf = load_init(fullfile(root, 'Profile', 'Profile_init.m'));
 tnk = load_init(fullfile(root, 'H2Tank', 'H2Tank_init.m'));
-if nargin < 1 || isempty(scenario), scenario = '1kW'; end
+if nargin < 1 || isempty(scenario), scenario = 'car'; end
 P.scenario = lower(scenario);
-P.veh = struct();
+car = load_init(fullfile(root, 'Car', 'Car_init.m'));
+P.veh = car.veh;                  % vehicle data (used by the car scenario only)
 switch P.scenario
     case 'car'
-        car = load_init(fullfile(root, 'Car', 'Car_init.m'));
         fcs = merge(fcs, car.fc);  bat = merge(bat, car.batt);  dcd = merge(dcd, car.dcdc);
         mot = merge(mot, car.mot); ems = merge(ems, car.ems);   tnk = merge(tnk, car.tank);
         mot.P_regen_peak = car.mot.P_regen_peak;
-        P.veh = car.veh;
         prf.mass = car.veh.mass;  prf.c_rr = car.veh.c_rr;  prf.CdA = car.veh.CdA;  prf.rho = car.veh.rho;
         prf.scale = false;            % real road-load power, not scaled to P_peak
         prf.eta_gear = car.veh.eta_gear;
@@ -52,6 +51,8 @@ fc.N_cell = fcs.N_cell;  fc.A_cell = fcs.A_cell;
 fc.A = fcs.A;  fc.i0 = fcs.i0;  fc.Ri = fcs.Ri;  fc.i_lim = fcs.i_lim;
 fc.B_conc = fcs.B_conc;  fc.U_f = fcs.U_f;  fc.m_tank = fcs.m_tank;
 fc.V_test = fcs.V_test;  fc.I_test = fcs.I_test;  fc.p_H2 = fcs.pH2_supply;
+fc.I_curve = [];  fc.V_curve = [];                  % measured stack curve (car: library block)
+if isfield(fcs, 'I_curve'), fc.I_curve = fcs.I_curve(:)';  fc.V_curve = fcs.V_curve(:)'; end
 % E_oc per cell so that V(I_test) = V_test
 x = fc.I_test / fc.i_lim;
 fc.E_oc = (fc.V_test + fc.Ri*fc.I_test) / fc.N_cell ...
@@ -79,6 +80,10 @@ b.Ns = bat.Ns;  b.Np = bat.Np;
 b.I_chg_max = b.I_max;                             % charge current limit
 if isfield(bat, 'I_cell_chg_max'), b.I_chg_max = bat.Np * bat.I_cell_chg_max; end
 b.E_kWh = b.E0 * b.Q_pack / 1000;
+b.V_cell = bat.V_cell_nom;  b.R_cell = bat.R_cell;  b.Q_cell = bat.Q_cell;   % cell, for size_battery
+b.I_cell_max = bat.I_cell_max;
+b.I_cell_chg_max = bat.I_cell_max;
+if isfield(bat, 'I_cell_chg_max'), b.I_cell_chg_max = bat.I_cell_chg_max; end
 b.eta_conv = 1;
 if isfield(bat, 'eta_conv'), b.eta_conv = bat.eta_conv; end
 b.V1 = 0.95 * b.E0;  b.AH1 = 0.30 * b.Q_pack;      % library Battery block curve
@@ -97,6 +102,8 @@ P.mot.P_peak = mot.P_peak;  P.mot.P_regen = mot.P_regen_peak;
 P.mot.n = 3000;                                    % rpm, library Motor & Drive block
 if isfield(mot, 'n_motor'), P.mot.n = mot.n_motor; end
 P.mot.w = P.mot.n * 2 * pi / 60;                   % rad/s
+P.mot.T_max = 1.5 * P.mot.P_peak / P.mot.w;        % N*m (car: from Car_init.m)
+if isfield(mot, 'T_max'), P.mot.T_max = mot.T_max; end
 if mot.Vbus ~= dcd.Vbus
     warning('P12:bus', 'Motor_init.m Vbus = %g V but DCDC_init.m Vbus = %g V', mot.Vbus, dcd.Vbus);
 end

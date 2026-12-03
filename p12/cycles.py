@@ -44,12 +44,20 @@ def power_from_speed(v, prm):
     return prm["mass"] * a * v + prm["c_rr"] * prm["mass"] * 9.81 * v + 0.5 * prm["rho"] * prm["CdA"] * v ** 3
 
 
-def scale(p, prm):
-    """Scale to the motor peak and clip regeneration at the motor regen limit."""
+def scale(p, prm, wheel=True):
+    """Power at the motor shaft.
+    Car: the real road-load power through the gearbox (no scaling).
+    1 kW lab system: the cycle shape scaled to the motor peak.
+    Regeneration is clipped at the motor regen limit (the rest goes to the friction brakes)."""
     p = np.asarray(p, float)
-    mx = p.max()
-    if mx > 0:
-        p = p * prm["P_peak"] / mx
+    if getattr(prm, "is_car", False):
+        if wheel:
+            g = prm["eta_gear"]
+            p = np.where(p >= 0, p / g, p * g)
+    else:
+        mx = p.max()
+        if mx > 0:
+            p = p * prm["P_peak"] / mx
     return np.clip(p, -prm["P_regen"], prm["P_peak"])
 
 

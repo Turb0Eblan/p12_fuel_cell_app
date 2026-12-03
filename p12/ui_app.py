@@ -13,7 +13,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 
 from . import style  # noqa: E402,F401  (sets matplotlib colours)
 from .style import INK, INK2, FC, BATT, DC, MOT, GREEN, RED, MONO  # noqa: E402
-from .params import Params, FC_PRESETS, POSITIVE  # noqa: E402
+from .params import Params, FC_PRESETS, POSITIVE, SCENARIOS  # noqa: E402
 from .cycles import CYCLES, load_csv  # noqa: E402
 from . import model  # noqa: E402
 from .ui_anim import AnimPage  # noqa: E402
@@ -59,6 +59,10 @@ class App:
         for name in PAGES:
             ttk.Button(top, text=name, command=lambda n=name: self.show(n)).pack(side="left", padx=(0, 4))
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
+        ttk.Label(top, text="System:").pack(side="left")
+        self.scen_var = tk.StringVar(value=self.params.scenario)
+        ttk.OptionMenu(top, self.scen_var, self.params.scenario, *SCENARIOS,
+                       command=self.change_scenario).pack(side="left", padx=(4, 12))
         ttk.Label(top, text="Driving cycle:").pack(side="left")
         self.cycle_var = tk.StringVar(value=self.cycle)
         # native pop-up menu (ttk.Combobox drop-downs hang Tk 9 on macOS)
@@ -125,6 +129,17 @@ class App:
         self.csv_power = None
         self.calculate()
 
+    def change_scenario(self, name):
+        pr = self.params
+        if name == pr.scenario:
+            return
+        if pr.changed() and not messagebox.askyesno(
+                "Change system", f"Switch to '{name}'? All values go back to that system's defaults."):
+            self.scen_var.set(pr.scenario)
+            return
+        pr.set_scenario(name)
+        self.calculate()
+
     def load_csv(self):
         path = filedialog.askopenfilename(title="Power profile: time [s], power [W]",
                                           filetypes=[("CSV / text", "*.csv *.txt"), ("All files", "*")])
@@ -152,11 +167,12 @@ class App:
             messagebox.showerror("Calculation failed", str(e))
             return
         r.run_id = len(self.runs) + 1
+        self.scen_var.set(self.params.scenario)
         self.runs.append(r)
         self.current = r
         self.dirty = False
         fails = [st for st in r.steps if st.get("status") in ("FAIL", "> limit", "check")]
-        self.status.configure(text=f"Run {r.run_id}: {r.name}, {r.T} s" + (f" - {len(fails)} check(s) failed"
+        self.status.configure(text=f"Run {r.run_id}: {r.scenario}, {r.name}, {r.T} s" + (f" - {len(fails)} check(s) failed"
                                                                              if fails else " - all checks ok"),
                               foreground=RED if fails else GREEN)
         self.update_note()
@@ -421,7 +437,11 @@ class ParamPage:
             return
         try:
             with open(path) as f:
-                self.app.params.load_state(json.load(f))
+                data = json.load(f)
+            if "scenario" not in data:
+                raise ValueError("saved by an older version (1 kW system only): choose the system first, "
+                                 "then enter the values by hand")
+            self.app.params.load_state(data)
         except (OSError, ValueError) as e:
             messagebox.showerror("Parameters not loaded", str(e))
             return

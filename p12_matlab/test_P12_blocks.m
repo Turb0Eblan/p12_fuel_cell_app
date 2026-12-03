@@ -8,9 +8,10 @@ function ok = test_P12_blocks()
 %   Battery/P12_Battery_test.slx  battery + converter, 1 kW load    -> P = 1 kW / eta_conv, V = OCV - I R, SOC by Ah
 %   Motor/P12_Motor_test.slx      power profile on a 36 V bus       -> I = P_bus/Vbus (motor_inverter.m)
 %   EMS/P12_EMS_test.slx          800 W step                        -> same as ems_rule.m in a loop
+%   Vehicle/P12_Vehicle_test.slx  car + motor, FTP-75, 650 V bus    -> speed tracking, energy vs road-load profile
 
 root = fileparts(mfilename('fullpath'));
-evalin('base', sprintf('run(''%s'')', fullfile(root, 'P12_setup.m')));
+evalin('base', sprintf('P12_scenario = ''1kW''; run(''%s'')', fullfile(root, 'P12_setup.m')));
 P = evalin('base', 'P12_all');
 ok = true;
 
@@ -51,6 +52,18 @@ for k = 1:numel(o.P_fc)
     ref(k) = pf;
 end
 ok = check('EMS output, max |error|', max(abs(o.P_fc - ref)), 0, 1e-9) & ok;
+
+% ---- car scenario: car + motor on an ideal 650 V bus over FTP-75
+evalin('base', sprintf('P12_scenario = ''car''; P12_cycle = ''''; run(''%s'')', fullfile(root, 'P12_setup.m')));
+P = evalin('base', 'P12_all');
+o = runm(root, 'Vehicle', 'P12_Vehicle_test');
+ok = check('Car: max speed error [m/s]', max(abs(o.v - o.v_ref)), 0, 0.5) & ok;
+pr = evalin('base', 'P12_profile_ts');
+pb = arrayfun(@(p) motor_inverter(p, P.mot), pr(:, 2));
+n = min(numel(o.P_bus), numel(pb));
+e_sim = sum(max(o.P_bus(1:n), 0)) / 3600;  e_ref = sum(max(pb(1:n), 0)) / 3600;
+ok = check('Car: traction energy from the bus [Wh]', e_sim, e_ref, 0.05 * e_ref) & ok;
+ok = check('Car: motor speed / wheel speed = gear', median(o.w_motor(o.v > 5) ./ o.v(o.v > 5)) * P.veh.r_wheel, P.veh.gear, 0.01) & ok;
 
 if ok, fprintf('\nAll part blocks pass.\n'); else, fprintf('\nSome checks FAILED.\n'); end
 end
